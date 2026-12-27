@@ -8,78 +8,90 @@ import (
 )
 
 func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *ExpressionNode) (Context, error) {
-	var shared sortKeyCache
 	if selector == nil || selector.Operation.OperationType == selfReferenceOpType {
-		shared.sortMatches(context.MatchingNodes, nil)
+		sortAnchorMatches(context.MatchingNodes)
 		return context, nil
 	}
 
-	// Selection stays sequential: a later input can observe an earlier sort.
-	// Read-only selectors can reuse the index because sorting preserves a subtree's
-	// incoming alias bindings and its final declaration of each name.
-	var inputs *sortKeyRoots
-	if context.MatchingNodes.Len() > 1 && readOnlySortSelector(selector) {
-		inputs = newSortKeyRoots()
-		for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
-			inputs.selected[el.Value.(*CandidateNode)] = true
-		}
-		shared.presence = make(map[*CandidateNode]bool)
-	}
+	// Literal field lookups and order-independent filters select the same nodes
+	// before and after a sort. Group their actual results so overlapping maps share
+	// an index in either traversal order. Other selectors can observe or edit them.
+	var pending list.List
+	group := context.MatchingNodes.Len() > 1 && sortSelectionIgnoresOrder(selector, context.MatchingNodes)
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
 		result, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(input), selector)
 		if err != nil {
+			sortAnchorMatches(&pending) // An error on a later input still leaves earlier maps sorted.
 			return Context{}, err
 		}
-		if inputs == nil {
-			var local sortKeyCache
-			local.sortMatches(result.MatchingNodes, nil)
-			continue
+		if group {
+			pending.PushBackList(result.MatchingNodes)
+		} else {
+			sortAnchorMatches(result.MatchingNodes)
 		}
-		root := inputs.outermost(input)
-		if root == input {
-			root = nil // Disjoint inputs need only the subtrees actually selected.
-		}
-		shared.sortMatches(result.MatchingNodes, root)
 	}
+	sortAnchorMatches(&pending)
 	return context, nil
 }
 
-// Other expressions can edit the tree, including assignments inside select.
-func readOnlySortSelector(expr *ExpressionNode) bool {
+func sortSelectionIgnoresOrder(expr *ExpressionNode, inputs *list.List) bool {
 	if expr == nil {
 		return true
 	}
 	switch expr.Operation.OperationType {
-	case selfReferenceOpType, traversePathOpType, recursiveDescentOpType, valueOpType, getKindOpType, getTagOpType:
+	case selfReferenceOpType, valueOpType, getKindOpType, getTagOpType, notOpType:
 		return true
 	case stringInterpolationOpType:
 		return !strings.Contains(expr.Operation.StringValue, `\(`)
-	case pipeOpType, shortPipeOpType, selectOpType, equalsOpType:
-		return readOnlySortSelector(expr.LHS) && readOnlySortSelector(expr.RHS)
+	case traversePathOpType:
+		// Wildcards enumerate keys in physical order. Numeric paths can pad an array.
+		_, err := parseInt(expr.Operation.StringValue)
+		return err != nil && !strings.ContainsAny(expr.Operation.StringValue, "*?")
+	case traverseArrayOpType:
+		// .["field"] is an exact lookup on maps. On nulls and arrays, indexing
+		// can create children, so keep those evaluations sequential.
+		if inputs == nil || expr.LHS == nil || expr.LHS.Operation.OperationType != selfReferenceOpType ||
+			expr.RHS == nil || expr.RHS.Operation.OperationType != collectOpType || expr.RHS.RHS == nil {
+			return false
+		}
+		key := expr.RHS.RHS.Operation
+		if key.OperationType != stringInterpolationOpType || strings.ContainsAny(key.StringValue, "*?") || strings.Contains(key.StringValue, `\(`) {
+			return false
+		}
+		for el := inputs.Front(); el != nil; el = el.Next() {
+			n := el.Value.(*CandidateNode)
+			if n.Kind != MappingNode || n.Tag == "!!null" {
+				return false
+			}
+		}
+		return true
+	case pipeOpType, shortPipeOpType:
+		return sortSelectionIgnoresOrder(expr.LHS, inputs) && sortSelectionIgnoresOrder(expr.RHS, nil)
+	case selectOpType, equalsOpType, notEqualsOpType, hasOpType, andOpType, orOpType:
+		return sortSelectionIgnoresOrder(expr.LHS, inputs) && sortSelectionIgnoresOrder(expr.RHS, inputs)
 	default:
 		return false
 	}
 }
 
-func (c *sortKeyCache) sortMatches(matches *list.List, enclosing *CandidateNode) {
-	var targets *sortKeyRoots
+func sortAnchorMatches(matches *list.List) {
+	var cache sortKeyCache
 	if matches.Len() > 1 {
-		targets = newSortKeyRoots()
-		if c.presence == nil {
-			c.presence = make(map[*CandidateNode]bool)
-		}
+		cache.selected = make(map[*CandidateNode]bool)
+		cache.roots = make(map[*CandidateNode]*CandidateNode)
+		presence := make(map[*CandidateNode]bool)
 		for el := matches.Front(); el != nil; el = el.Next() {
 			node := el.Value.(*CandidateNode)
-			if _, seen := targets.selected[node]; !seen && node.Kind == MappingNode {
-				targets.selected[node] = !keysInOrder(node.Content) && multiplePairsHaveAnchors(node.Content, c.presence)
+			if _, seen := cache.selected[node]; !seen && node.Kind == MappingNode {
+				cache.selected[node] = !keysInOrder(node.Content) && multiplePairsHaveAnchors(node.Content, presence)
 			}
 		}
 	}
 	for el := matches.Front(); el != nil; el = el.Next() {
 		node := el.Value.(*CandidateNode)
 		if node.Kind == MappingNode && !keysInOrder(node.Content) {
-			c.sortMap(node, targets, enclosing)
+			cache.sortMap(node)
 		}
 	}
 }
@@ -93,15 +105,13 @@ func keysInOrder(content []*CandidateNode) bool {
 	return true
 }
 
-func (c *sortKeyCache) sortMap(node *CandidateNode, targets *sortKeyRoots, enclosing *CandidateNode) {
+func (c *sortKeyCache) sortMap(node *CandidateNode) {
 	content := node.Content
-	var needsIndex bool
-	if targets != nil {
-		needsIndex = targets.selected[node]
-	} else {
-		needsIndex = multiplePairsHaveAnchors(content, c.presence)
+	needsIndex := c.selected[node]
+	if c.selected == nil {
+		needsIndex = multiplePairsHaveAnchors(content, nil)
 	}
-	if !needsIndex && legacyMergeKeepsOrder(content, nil) {
+	if !needsIndex && mergeNeedsInputOrder(content, nil) {
 		return
 	}
 
@@ -112,14 +122,9 @@ func (c *sortKeyCache) sortMap(node *CandidateNode, targets *sortKeyRoots, enclo
 	slices.SortStableFunc(order, func(i, j int) int { return strings.Compare(content[2*i].Value, content[2*j].Value) })
 	if needsIndex {
 		if _, indexed := c.spans[node]; !indexed {
-			root := enclosing
-			if root == nil {
-				root = node
-				if targets != nil {
-					root = targets.outermost(node)
-				}
+			if c.selected != nil {
+				c.indexIfNeeded(c.outermost(node))
 			}
-			c.indexIfNeeded(root)
 			// References reached via aliases or constructed values can lie outside root.
 			c.indexIfNeeded(node)
 		}
@@ -205,7 +210,8 @@ func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBind
 type sortKeySpan struct{ start, end int }
 
 type sortKeyCache struct {
-	presence map[*CandidateNode]bool
+	selected map[*CandidateNode]bool
+	roots    map[*CandidateNode]*CandidateNode
 	tokens   []*CandidateNode
 	spans    map[*CandidateNode]sortKeySpan
 	names    map[string]*sortKeyPositions
@@ -301,19 +307,7 @@ func (h *readySortKeys) Pop() any {
 
 // Cache the highest selected map that needs an index. Siblings can share
 // a long path through containers whose keys already have their final order.
-type sortKeyRoots struct {
-	selected map[*CandidateNode]bool
-	roots    map[*CandidateNode]*CandidateNode
-}
-
-func newSortKeyRoots() *sortKeyRoots {
-	return &sortKeyRoots{
-		selected: make(map[*CandidateNode]bool),
-		roots:    make(map[*CandidateNode]*CandidateNode),
-	}
-}
-
-func (c *sortKeyRoots) outermost(node *CandidateNode) *CandidateNode {
+func (c *sortKeyCache) outermost(node *CandidateNode) *CandidateNode {
 	if node == nil {
 		return nil
 	}
@@ -384,7 +378,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 		}
 		c.entryTokens(&entries[i], names, last)
 	}
-	if legacyMergeKeepsOrder(node.Content, entries) {
+	if mergeNeedsInputOrder(node.Content, entries) {
 		return false
 	}
 	if preservesAnchorBindings(entries, order, last) {
@@ -467,22 +461,22 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 	}
 }
 
-// Legacy merge precedence can depend on physical positions anywhere in the map.
-// A known empty source contributes no fields. An external source can supply any key.
-func legacyMergeKeepsOrder(content []*CandidateNode, entries []sortKeyEntry) bool {
-	if ConfiguredYamlPreferences.FixMergeAnchorToSpec {
-		return false
-	}
+// Merge expansion can compare an alias key before or after resolving it.
+// Legacy merge precedence can also depend on physical positions anywhere in the map.
+func mergeNeedsInputOrder(content []*CandidateNode, entries []sortKeyEntry) bool {
 	for i := 0; i < len(content); i += 2 {
 		key, source := content[i], content[i+1]
-		if key.Tag != "!!merge" && key.Value != "<<" {
+		if key.Kind == AliasNode {
+			return true
+		}
+		if ConfiguredYamlPreferences.FixMergeAnchorToSpec || (key.Tag != "!!merge" && key.Value != "<<") {
 			continue
 		}
 		if source.Kind == SequenceNode && len(source.Content) == 1 {
 			source = source.Content[0]
 		}
 		if source.Kind == AliasNode {
-			if entries == nil || entries[i/2].mergeSource == nil {
+			if entries == nil || entries[i/2].mergeSource == nil || source.Alias == nil || len(source.Alias.Content) != 0 {
 				return true
 			}
 			source = entries[i/2].mergeSource

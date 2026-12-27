@@ -12,16 +12,16 @@ diff file1.yml file2.yml
 
 ## Preserve YAML anchor bindings
 
-By default, `sort_keys` sorts alphabetically. For YAML with anchors, use `--yaml-sort-keys-preserve-anchors` to keep each alias bound to the same declaration when the output is read again. For example, given `{c: &c 0, a: *c, b: 2}` in `sample.yml`:
+By default, `sort_keys` sorts alphabetically. This can put an alias before its declaration and make YAML output unreadable. For YAML with anchors, use `--yaml-sort-keys-preserve-anchors` to keep each alias bound to the same declaration when the output is read again. Here is the result for `{c: &c 0, a: *c, b: 2}` in `sample.yml`.
 
 ```bash
 yq --yaml-sort-keys-preserve-anchors 'sort_keys(.)' sample.yml
 # {b: 2, c: &c 0, a: *c}
 ```
 
-The option uses alphabetical order wherever all bindings survive. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. With legacy merge-key precedence, a map containing a nonempty or unknown `<<` source can keep its original order. Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can set `yqlib.SortKeysPreserveAnchors` before evaluation. The option also changes key order when converting anchored YAML to JSON. Use the default for strictly alphabetical JSON keys.
+The option uses alphabetical order wherever all bindings survive. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. Maps that use an alias as a key keep their input order so merge expansion preserves explicit overrides. With legacy merge-key precedence, a nonempty or unknown `<<` source can also keep a map in its original order. Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can enable the process-wide `yqlib.SortKeysPreserveAnchors` setting before starting evaluations. The option also changes key order when converting anchored YAML to JSON. Use the default for strictly alphabetical JSON keys.
 
-The option preserves the bindings visible in the YAML being sorted. If a previous merge has already shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging:
+The option preserves the bindings visible in the YAML being sorted. If a previous merge has already moved, shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging.
 
 ```bash
 yq ea --yaml-fix-merge-anchor-to-spec '(select(fi == 0) | explode(..)) * (select(fi == 1) | explode(..)) | sort_keys(..)' left.yml right.yml

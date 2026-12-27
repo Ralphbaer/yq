@@ -116,6 +116,18 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`sort_keys(.m)`, `.m | explode(.) | .v`, "explicit",
 		},
 		{
+			"typed alias key in a separately sorted legacy merge source",
+			"hold: &k '1'\ns: &s {*k : text, 1: integer}\nm: {<<: *s}",
+			`sort_keys(.s)`, `.m | explode(.) | to_entries | [.[] | [(.key | tag), .value] | join(":")] | join(",")`,
+			"!!str:integer",
+		},
+		{
+			"typed alias key alongside a legacy empty merge",
+			"hold: &k 1\nm: {*k : numeric, '1': text, <<: []}",
+			`sort_keys(.m)`, `.m | explode(.) | to_entries | [.[] | [(.key | tag), .value] | join(":")] | join(",")`,
+			"!!int:text",
+		},
+		{
 			"legacy multi-source merge with a matching scalar value",
 			"word: &word blue\nempty: &empty {}\nsource: &source {blue: projected}\ndata: {z: *word, b: &x first, a: &x last, <<: [*empty, *source]}",
 			`sort_keys(.data)`, `.data | explode(.) | .blue`, "projected",
@@ -138,8 +150,8 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 		},
 		{
 			"later selector observes the previous sort",
-			"l: {z: &x 1, a: *x}\nr: {zz: 1, aa: 2}",
-			`(.l, .r) | sort_keys(select((key == "l") or ((parent.l | keys | .[0]) == "z"))) | select(key=="r") | parent`, `.r | keys | .[0]`, "aa",
+			"l: {z: &x 1, a: *x, b: free}\nr: {zz: 1, aa: 2}",
+			`(.l, .r) | sort_keys(select((key == "l") or ((parent.l | keys | .[0]) == "b"))) | select(key=="r") | parent`, `.r | keys | .[0]`, "aa",
 		},
 		{
 			"single-source merge sequence", "z: &base {}\ny: 1\n<<: [*base]\nb: 2",
@@ -243,6 +255,25 @@ func TestSortKeysModes(t *testing.T) {
 	}
 }
 
+func TestSortKeysAppliesEarlierMatchesOnError(t *testing.T) {
+	enableAnchorKeySort(t)
+	docs, err := ReadDocuments(strings.NewReader("y: {c: &x 0, a: *x, b: 2}\n---\n[1]"), NewYamlDecoder(ConfiguredYamlPreferences))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := docs.Front().Value.(*CandidateNode)
+	expr, err := getExpressionParser().ParseExpression("sort_keys(.y)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewDataTreeNavigator().GetMatchingNodes(Context{MatchingNodes: docs}, expr); err == nil {
+		t.Fatal("expected the field lookup on the second document to fail")
+	}
+	if first := root.Content[1].Content[0].Value; first != "b" {
+		t.Fatalf("first document starts with %q, want b", first)
+	}
+}
+
 func TestSortKeysExpandBeforeMerge(t *testing.T) {
 	enableAnchorKeySort(t)
 	original := ConfiguredYamlPreferences.FixMergeAnchorToSpec
@@ -281,6 +312,19 @@ func TestSortKeysMergePrecedence(t *testing.T) {
 		if err != nil || strings.TrimSpace(got) != tc.want {
 			t.Fatalf("merge-to-spec %v: got %q, want %q, error %v", tc.fixToSpec, got, tc.want, err)
 		}
+	}
+}
+
+func TestSortKeysAliasKeyOverridesMerge(t *testing.T) {
+	enableAnchorKeySort(t)
+	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
+	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
+	const input = "hint: &k real\ns: &s {real: inherited}\ndata: {*k : explicit, <<: *s}"
+	const expr = `sort_keys(.data) | to_yaml | from_yaml | .data | explode(.) | to_entries | map(.value) | join(",")`
+	got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+	if err != nil || strings.TrimSpace(got) != "explicit" {
+		t.Fatalf("expanded override got %q, error %v", got, err)
 	}
 }
 
@@ -360,6 +404,12 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 			b.Run("path", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.y) | keys`)
 			})
+			b.Run("bracket", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.["y"]) | keys`)
+			})
+			b.Run("predicate", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(kind != "seq" and has("z"))) | keys`)
+			})
 			b.Run("filtered", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(kind == "map")) | keys`)
 			})
@@ -375,6 +425,19 @@ func BenchmarkSortKeysSortedParent(b *testing.B) {
 				fmt.Fprintf(&source, "k%05d: {z: &v value, a: *v}\n", i)
 			}
 			benchmarkRecursiveKeySort(b, source.String(), "sort_keys(..)")
+		})
+	}
+}
+
+func BenchmarkSortKeysDisjointTargets(b *testing.B) {
+	for _, size := range []int{4, 8192} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			var source strings.Builder
+			source.WriteString("y: {z: &a 1, a: *a}\nx: {y: {z: &b 2, a: *b}}\npayload:\n")
+			for i := range size {
+				fmt.Fprintf(&source, "  k%d: &v%d value\n", i, i)
+			}
+			benchmarkRecursiveKeySort(b, source.String(), `(., .x) | sort_keys(.y)`)
 		})
 	}
 }
