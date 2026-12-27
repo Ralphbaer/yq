@@ -8,7 +8,7 @@ import (
 )
 
 func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *ExpressionNode) (Context, error) {
-	var batch sortMapBatch
+	batch := sortMapBatch{cache: sortKeyCache{fixMergeAnchorToSpec: d.prefs.fixMergeAnchorToSpec}}
 	if selector == nil || selector.Operation.OperationType == selfReferenceOpType {
 		batch.add(context.MatchingNodes)
 		batch.flush()
@@ -75,15 +75,15 @@ const (
 )
 
 // Classify the order that can be decided from the mapping itself.
-func localKeyOrder(node *CandidateNode) sortKeyOrder {
+func (c *sortKeyCache) localKeyOrder(node *CandidateNode) sortKeyOrder {
 	if keysInOrder(node.Content) {
 		return keepKeyOrder
 	}
-	return mergeKeyOrder(node.Content, nil)
+	return c.mergeKeyOrder(node.Content, nil)
 }
 
-func keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyOrder {
-	merge := localKeyOrder(node)
+func (c *sortKeyCache) keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyOrder {
+	merge := c.localKeyOrder(node)
 	if merge == keepKeyOrder {
 		return keepKeyOrder
 	}
@@ -99,6 +99,7 @@ func keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyO
 // A selector can return scalars or the same physical map many times. The
 // original context supplies output multiplicity; only distinct maps need work.
 type sortMapBatch struct {
+	cache     sortKeyCache
 	maps      []*CandidateNode
 	selected  map[*CandidateNode]sortKeyOrder
 	completed map[*CandidateNode]bool
@@ -113,7 +114,7 @@ func (b *sortMapBatch) contains(node *CandidateNode) bool {
 }
 
 func (b *sortMapBatch) mayReorder(node *CandidateNode) bool {
-	return node.Kind == MappingNode && b.contains(node) && localKeyOrder(node) != keepKeyOrder
+	return node.Kind == MappingNode && b.contains(node) && b.cache.localKeyOrder(node) != keepKeyOrder
 }
 
 // Follow the edges CandidateNode.doCopy copies. AddChildren copies mapping keys
@@ -161,30 +162,35 @@ func (b *sortMapBatch) flushForRead() {
 	for _, node := range b.maps {
 		b.completed[node] = true
 	}
+	b.cache.extendOnOverlap = true
 	b.sortPending()
 }
 
 func (b *sortMapBatch) flush() {
 	b.completed = nil
+	b.cache.extendOnOverlap = false
 	b.sortPending()
+	b.cache = sortKeyCache{fixMergeAnchorToSpec: b.cache.fixMergeAnchorToSpec}
 }
 
 func (b *sortMapBatch) sortPending() {
 	if len(b.maps) == 0 {
 		return
 	}
-	cache := sortKeyCache{selected: b.selected}
+	cache := &b.cache
+	cache.selected = b.selected
+	cache.roots = nil
 	if cache.selected != nil {
 		cache.roots = make(map[*CandidateNode]*CandidateNode)
 		presence := make(map[*CandidateNode]bool)
 		for _, node := range b.maps {
-			cache.selected[node] = keyOrderFor(node, presence)
+			cache.selected[node] = cache.keyOrderFor(node, presence)
 		}
 	}
 	for _, node := range b.maps {
 		order := cache.selected[node]
 		if cache.selected == nil {
-			order = keyOrderFor(node, nil)
+			order = cache.keyOrderFor(node, nil)
 		}
 		if order != keepKeyOrder {
 			cache.sortMap(node, order == checkAnchorBindings)
@@ -307,29 +313,36 @@ func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBind
 type sortKeySpan struct{ start, end int }
 
 type sortKeyCache struct {
-	indexedTokens int
-	selected      map[*CandidateNode]sortKeyOrder
-	roots         map[*CandidateNode]*CandidateNode
-	tokens        []*CandidateNode
-	spans         map[*CandidateNode]sortKeySpan
-	names         map[string]*sortKeyPositions
+	fixMergeAnchorToSpec bool
+	extendOnOverlap      bool
+	indexedTokens        int
+	selected             map[*CandidateNode]sortKeyOrder
+	roots                map[*CandidateNode]*CandidateNode
+	tokens               []*CandidateNode
+	spans                map[*CandidateNode]sortKeySpan
+	names                map[string]*sortKeyPositions
 }
 
 type sortKeyPositions struct{ all, declarations []int }
 
-func (c *sortKeyCache) index(node *CandidateNode) {
+func (c *sortKeyCache) index(node *CandidateNode, overlaps *bool) int {
 	start := len(c.tokens)
+	size := 1
 	if node.Kind == AliasNode || node.Anchor != "" {
 		c.tokens = append(c.tokens, node)
 	}
 	if node.CanVisitValues() {
 		for _, child := range node.Content {
-			c.index(child)
+			size += c.index(child, overlaps)
 		}
 	}
 	if len(c.tokens) != start {
+		if overlaps != nil && !*overlaps {
+			_, *overlaps = c.spans[node]
+		}
 		c.spans[node] = sortKeySpan{start, len(c.tokens)}
 	}
+	return size
 }
 
 // An unbalanced subtree needs positions by name. Flat maps use emission order directly.
@@ -438,8 +451,64 @@ func (c *sortKeyCache) indexIfNeeded(root *CandidateNode) {
 	if c.spans == nil {
 		c.spans = make(map[*CandidateNode]sortKeySpan)
 	}
-	c.spans[root] = sortKeySpan{} // Remember even an anchor-free enclosing root.
-	c.index(root)
+	var overlap bool
+	var detectOverlap *bool
+	if c.extendOnOverlap && len(c.spans) != 0 {
+		detectOverlap = &overlap
+	}
+	size := c.index(root, detectOverlap)
+	if _, found := c.spans[root]; !found {
+		c.spans[root] = sortKeySpan{} // Remember even an anchor-free enclosing root.
+	}
+	if overlap {
+		// Child-first reads can otherwise rebuild the entire index for each parent.
+		// Include at most one more subtree's worth of nodes above this observed overlap.
+		if enclosing := enclosingSortRoot(root, size); enclosing != root {
+			c.index(enclosing, nil)
+		}
+	}
+}
+
+func enclosingSortRoot(root *CandidateNode, budget int) *CandidateNode {
+	for parent := root.Parent; parent != nil && budget > 0; parent = root.Parent {
+		if !parent.CanVisitValues() || len(parent.Content) > budget {
+			break
+		}
+		budget-- // the parent itself
+		found := false
+		for _, sibling := range parent.Content {
+			if sibling == root && !found {
+				found = true
+				continue
+			}
+			budget = remainingSortBudget(sibling, budget)
+			if budget < 0 {
+				return root
+			}
+		}
+		if !found { // Detached nodes can still refer to a former parent.
+			break
+		}
+		root = parent
+	}
+	return root
+}
+
+func remainingSortBudget(node *CandidateNode, budget int) int {
+	budget--
+	if budget < 0 || !node.CanVisitValues() {
+		return budget
+	}
+	if len(node.Content) > budget {
+		return -1
+	}
+	for _, child := range node.Content {
+		budget = remainingSortBudget(child, budget)
+		if budget < 0 {
+			break
+		}
+	}
+	return budget
 }
 
 // A merge with an unresolved or nonempty local source keeps its input order.
@@ -482,7 +551,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 		}
 		c.entryTokens(&entries[i], names, last)
 	}
-	if mergeKeyOrder(node.Content, entries) == keepKeyOrder {
+	if c.mergeKeyOrder(node.Content, entries) == keepKeyOrder {
 		return false
 	}
 	if preservesAnchorBindings(entries, order, last) {
@@ -574,14 +643,14 @@ func isSortMergeKey(key *CandidateNode) bool {
 // Both merge modes can depend on the order of alias keys and differently
 // spelled merge tags. Legacy expansion can also depend on ordinary key positions.
 // A nil entries slice requests classification before local declarations are available.
-func mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrder {
+func (c *sortKeyCache) mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrder {
 	order := alphabeticalKeyOrder
 	for i := 0; i < len(content); i += 2 {
 		key, source := content[i], content[i+1]
 		if key.Kind == AliasNode || (isSortMergeKey(key) && key.Value != "<<") {
 			return keepKeyOrder
 		}
-		if key.Value != "<<" || ConfiguredYamlPreferences.FixMergeAnchorToSpec {
+		if key.Value != "<<" || c.fixMergeAnchorToSpec {
 			continue
 		}
 		if source.Kind == SequenceNode && len(source.Content) == 1 {

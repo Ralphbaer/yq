@@ -4,11 +4,8 @@ import (
 	"sort"
 )
 
-// SortKeysPreserveAnchors sets the default for newly constructed evaluators.
-var SortKeysPreserveAnchors bool
-
 func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
-	if d.prefs.SortKeysPreserveAnchors {
+	if d.prefs.preserveSortAnchors {
 		return sortKeysWithAnchors(d, context, expressionNode.RHS)
 	}
 

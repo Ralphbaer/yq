@@ -40,7 +40,6 @@ func (r *runeValue) Type() string {
 const sortKeysPreserveAnchorsFlag = "yaml-sort-keys-preserve-anchors"
 
 func New() *cobra.Command {
-	fixMergeAnchorToSpec := yqlib.NewDefaultYamlPreferences().FixMergeAnchorToSpec
 	var rootCmd = &cobra.Command{
 		Use:   "yq",
 		Short: "yq is a lightweight and portable command-line data file processor.",
@@ -96,9 +95,6 @@ yq -P -oy sample.json
 			}
 			if maxIterations := yqlib.ConfiguredHclPreferences.MaxLoopIterations; maxIterations < -1 || (maxIterations == 0 && cmd.Flags().Changed("max-hcl-loop-iterations")) {
 				return fmt.Errorf("%v must be positive, or -1 to disable the limit", settingName("max-hcl-loop-iterations"))
-			}
-			if yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec != fixMergeAnchorToSpec {
-				yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = fixMergeAnchorToSpec
 			}
 			cmd.SetOut(cmd.OutOrStdout())
 
@@ -235,8 +231,8 @@ yq -P -oy sample.json
 		panic(err)
 	}
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.LeadingContentPreProcessing, "header-preprocess", "", true, "Slurp any header comments and separators before processing expression.")
-	rootCmd.PersistentFlags().BoolVarP(&fixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", fixMergeAnchorToSpec, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
-	rootCmd.PersistentFlags().Bool(sortKeysPreserveAnchorsFlag, yqlib.SortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
+	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", false, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
+	rootCmd.PersistentFlags().Bool(sortKeysPreserveAnchorsFlag, false, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.CompactSequenceIndent, "yaml-compact-seq-indent", "c", false, "Use compact sequence indentation where '- ' is considered part of the indentation.")
 
 	rootCmd.PersistentFlags().StringVarP(&splitFileExp, "split-exp", "s", "", "print each result (or doc) into a file named (exp). [exp] argument must return a string. You can use $index in the expression as the result counter. The necessary directories will be created. Paths must stay within the current directory unless --security-allow-write-any-path is set.")

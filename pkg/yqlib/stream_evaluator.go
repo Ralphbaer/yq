@@ -22,10 +22,11 @@ type streamEvaluator struct {
 }
 
 func NewStreamEvaluator() StreamEvaluator {
-	return defaultEvaluationPreferences().NewStreamEvaluator()
+	return (EvaluationPreferences{}).NewStreamEvaluator()
 }
 
 func (p EvaluationPreferences) NewStreamEvaluator() StreamEvaluator {
+	InitExpressionParser()
 	return &streamEvaluator{treeNavigator: p.NewDataTreeNavigator()}
 }
 

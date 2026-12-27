@@ -14,19 +14,21 @@ type DataTreeNavigator interface {
 	DeeplyAssign(context Context, path []interface{}, rhsNode *CandidateNode) error
 }
 
-// EvaluationPreferences selects the key sorting mode for an evaluator.
+// EvaluationPreferences selects the key sorting mode for an evaluator. Its zero value sorts alphabetically.
 type EvaluationPreferences struct {
-	SortKeysPreserveAnchors bool
+	preserveSortAnchors  bool
+	fixMergeAnchorToSpec bool
 }
 
-func defaultEvaluationPreferences() EvaluationPreferences {
-	return EvaluationPreferences{SortKeysPreserveAnchors: SortKeysPreserveAnchors}
+// WithAnchorPreservingKeySort returns evaluation settings using this YAML merge precedence.
+func (p YamlPreferences) WithAnchorPreservingKeySort() EvaluationPreferences {
+	return EvaluationPreferences{preserveSortAnchors: true, fixMergeAnchorToSpec: p.FixMergeAnchorToSpec}
 }
 
 type dataTreeNavigator struct{ prefs EvaluationPreferences }
 
 func NewDataTreeNavigator() DataTreeNavigator {
-	return defaultEvaluationPreferences().NewDataTreeNavigator()
+	return (EvaluationPreferences{}).NewDataTreeNavigator()
 }
 
 func (p EvaluationPreferences) NewDataTreeNavigator() DataTreeNavigator {

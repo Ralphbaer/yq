@@ -50,7 +50,7 @@ func shareAliasExpansionWithWriter(aliasExpansion *aliasExpansionBudget, printer
 }
 
 func NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWriter {
-	return defaultEvaluationPreferences().NewMultiPrinterWriter(expression, format)
+	return (EvaluationPreferences{}).NewMultiPrinterWriter(expression, format)
 }
 
 func (p EvaluationPreferences) NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWriter {

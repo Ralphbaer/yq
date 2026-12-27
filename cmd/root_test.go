@@ -11,43 +11,42 @@ import (
 	"github.com/mikefarah/yq/v4/pkg/yqlib"
 )
 
-func TestNewPreservesConfiguredSortKeys(t *testing.T) {
-	previousSort := yqlib.SortKeysPreserveAnchors
-	previousMerge := yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec
-	t.Cleanup(func() {
-		yqlib.SortKeysPreserveAnchors = previousSort
-		yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = previousMerge
-	})
-	yqlib.SortKeysPreserveAnchors = true
-	yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
-
-	command := New()
-	if !yqlib.SortKeysPreserveAnchors || !yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec {
-		t.Fatal("constructing the command changed the configured anchor preferences")
-	}
+func TestMergePreferenceSetAfterCommandConstruction(t *testing.T) {
+	previous := yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() { yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
 	t.Setenv("YQ_YAML_FIX_MERGE_ANCHOR_TO_SPEC", "")
-	t.Setenv("YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS", "")
-	command.SetArgs([]string{"eval", "--null-input", "."})
-	command.SetOut(&bytes.Buffer{})
+	command := New()
+	yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
+	file := filepath.Join(t.TempDir(), "merge.yml")
+	if err := os.WriteFile(file, []byte("base: &b {val: inherited}\nval: explicit\n<<: *b\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetArgs([]string{"eval", ".val", file})
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !yqlib.SortKeysPreserveAnchors || yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec {
-		t.Fatal("expected the configured sort preference and the CLI's default merge precedence")
+	if strings.TrimSpace(output.String()) != "explicit" || !yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec {
+		t.Fatalf("expected the caller's explicit merge value, got %q", output.String())
 	}
 }
 
 func TestNewDuringSortKeysEvaluation(t *testing.T) {
-	previous := yqlib.SortKeysPreserveAnchors
-	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
+	previousMerge := yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() { yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = previousMerge })
 	yqlib.InitExpressionParser()
 	expression, err := yqlib.ExpressionParser.ParseExpression("sort_keys(.)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, preserve := range []bool{false, true} {
-		yqlib.SortKeysPreserveAnchors = preserve
-		navigator := yqlib.NewDataTreeNavigator()
+		prefs := yqlib.EvaluationPreferences{}
+		yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
+		if preserve {
+			prefs = yqlib.ConfiguredYamlPreferences.WithAnchorPreservingKeySort()
+		}
+		navigator := prefs.NewDataTreeNavigator()
 		nodes, err := yqlib.ReadDocuments(strings.NewReader("z: &v {c: 0}\na: *v\n<<: *v\n"), yqlib.NewYamlDecoder(yqlib.ConfiguredYamlPreferences))
 		if err != nil {
 			t.Fatal(err)
@@ -57,19 +56,28 @@ func TestNewDuringSortKeysEvaluation(t *testing.T) {
 			defer close(done)
 			New()
 		}()
-		_, err = navigator.GetMatchingNodes(yqlib.Context{MatchingNodes: nodes}, expression)
+		result, err := navigator.GetMatchingNodes(yqlib.Context{MatchingNodes: nodes}, expression)
 		<-done
 		if err != nil {
 			t.Fatal(err)
+		}
+		want := "<<,a,z"
+		if preserve {
+			want = "z,<<,a"
+		}
+		content := result.MatchingNodes.Front().Value.(*yqlib.CandidateNode).Content
+		var keys []string
+		for i := 0; i < len(content); i += 2 {
+			keys = append(keys, content[i].Value)
+		}
+		if got := strings.Join(keys, ","); got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
 }
 
 func TestSortKeysFlagIsLocalToEachCommand(t *testing.T) {
 	t.Setenv("YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS", "")
-	previous := yqlib.SortKeysPreserveAnchors
-	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
-	yqlib.SortKeysPreserveAnchors = false
 	file := filepath.Join(t.TempDir(), "input.yml")
 	if err := os.WriteFile(file, []byte("c: &c 0\na: *c\nb: 2\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -95,9 +103,6 @@ func TestSortKeysFlagIsLocalToEachCommand(t *testing.T) {
 			}
 		} else if err != nil || strings.TrimSpace(output.String()) != tc.want {
 			t.Errorf("%v returned %q, %v; want %q", tc.args, output.String(), err, tc.want)
-		}
-		if yqlib.SortKeysPreserveAnchors {
-			t.Fatalf("%v changed the library's sort preference", tc.args)
 		}
 	}
 }

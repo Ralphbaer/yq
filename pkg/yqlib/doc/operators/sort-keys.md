@@ -35,7 +35,7 @@ For a shared source with string values and distinct JSON member names, convert f
 yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' sample.yml | yq -p=json -o=json --yaml-fix-merge-anchor-to-spec 'sort_keys(..)'
 ```
 
-Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. In Go, use `prefs := yqlib.EvaluationPreferences{SortKeysPreserveAnchors: true}` and `prefs.NewStreamEvaluator()` to select the mode for one evaluator. To set the default for new evaluators, set `yqlib.SortKeysPreserveAnchors` before constructing them. The option can also change key order when converting anchored YAML to JSON.
+Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can use `yamlPrefs.WithAnchorPreservingKeySort().NewStreamEvaluator()` with their YAML preferences. This captures the merge precedence for sorting in that evaluator. The option can also change key order when converting anchored YAML to JSON.
 
 The option preserves the bindings visible in the YAML being sorted. If a previous merge has already moved, shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging.
 

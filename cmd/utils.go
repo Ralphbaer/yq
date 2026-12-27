@@ -186,11 +186,11 @@ func configureDecoder(evaluateTogether bool) (yqlib.Decoder, error) {
 }
 
 func evaluationPreferences(cmd *cobra.Command) yqlib.EvaluationPreferences {
-	preserveAnchors := yqlib.SortKeysPreserveAnchors
-	if cmd.Flags().Changed(sortKeysPreserveAnchorsFlag) {
-		preserveAnchors, _ = cmd.Flags().GetBool(sortKeysPreserveAnchorsFlag)
+	preserveAnchors, _ := cmd.Flags().GetBool(sortKeysPreserveAnchorsFlag)
+	if preserveAnchors {
+		return yqlib.ConfiguredYamlPreferences.WithAnchorPreservingKeySort()
 	}
-	return yqlib.EvaluationPreferences{SortKeysPreserveAnchors: preserveAnchors}
+	return yqlib.EvaluationPreferences{}
 }
 
 func configurePrinterWriter(format *yqlib.Format, out io.Writer, prefs yqlib.EvaluationPreferences) (yqlib.PrinterWriter, error) {

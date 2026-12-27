@@ -20,7 +20,7 @@ type allAtOnceEvaluator struct {
 }
 
 func NewAllAtOnceEvaluator() Evaluator {
-	return defaultEvaluationPreferences().NewAllAtOnceEvaluator()
+	return (EvaluationPreferences{}).NewAllAtOnceEvaluator()
 }
 
 func (p EvaluationPreferences) NewAllAtOnceEvaluator() Evaluator {
