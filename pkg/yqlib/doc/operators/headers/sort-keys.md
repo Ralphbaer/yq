@@ -21,16 +21,26 @@ yq --yaml-sort-keys-preserve-anchors 'sort_keys(.)' sample.yml
 
 The option uses alphabetical order wherever all bindings survive, including the final declaration visible to later aliases. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. Keys with the same spelling keep their own values and relative order, including differently typed keys such as `1` and `"1"`.
 
-Maps that use an alias as a key keep their input order so merge expansion preserves explicit overrides. Maps with a key explicitly tagged as a merge under a spelling other than `<<` also keep their order to preserve merge precedence. With legacy merge-key precedence, the map also keeps its order when a `<<` source is nonempty or its emptiness cannot be verified within the selected map. A list of two or more merge sources keeps the map in input order, even if each source is empty.
+Maps that use an alias as a key keep their input order so merge expansion preserves explicit overrides. Maps with a key explicitly tagged as a merge under a spelling other than `<<` also keep their order to preserve merge precedence. With legacy merge-key precedence, the map also keeps its order if a `<<` source is nonempty in memory or in the emitted YAML, or if its emptiness cannot be verified within the selected map. After an expression changes an anchor or alias name, legacy expansion can still use the previous in-memory target until the YAML is reopened. A list of two or more merge sources keeps the map in input order, even if each source is empty.
 
-When a merge source that contains aliases is also referenced elsewhere, legacy `explode` can produce different values depending on which reference it visits first. JSON output expands aliases automatically, so sorting can also change the expanded values or fields. Use `--yaml-fix-merge-anchor-to-spec` when expanding or converting these shared sources.
+When a merge source that contains aliases is also referenced elsewhere, legacy `explode` can produce different values depending on which reference it visits first. JSON output expands aliases automatically, so sorting can also change the expanded values or fields. Use `--yaml-fix-merge-anchor-to-spec` for consistent merge precedence. When aliases are used as mapping keys, expand the whole document before selecting a subtree. For example, to convert a subtree named `config`:
+
+```bash
+yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json 'explode(..) | sort_keys(.config) | .config' sample.yml
+```
+
+To sort the JSON that legacy expansion already produces, convert first:
+
+```bash
+yq -o=json '.' sample.yml | yq -p=json -o=json --yaml-sort-keys-preserve-anchors 'sort_keys(..)'
+```
 
 Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can enable the process-wide `yqlib.SortKeysPreserveAnchors` setting before starting evaluations. The option also changes key order when converting anchored YAML to JSON. Use the default for strictly alphabetical JSON keys.
 
 The option preserves the bindings visible in the YAML being sorted. If a previous merge has already moved, shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging.
 
 ```bash
-yq ea --yaml-fix-merge-anchor-to-spec '(select(fi == 0) | explode(..)) * (select(fi == 1) | explode(..)) | sort_keys(..)' left.yml right.yml
+yq ea --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors '(select(fi == 0) | explode(..)) * (select(fi == 1) | explode(..)) | sort_keys(..)' left.yml right.yml
 ```
 
 For more advanced sorting, you can use the [sort_by](https://mikefarah.gitbook.io/yq/operators/sort) function on a map, and give it a custom function like `sort_by(key | downcase)`.

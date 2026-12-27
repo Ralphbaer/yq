@@ -91,6 +91,17 @@ testSortKeysPreserveAnchors() {
   assertEquals 'a,b,c' "$(printf '%b' "$input" | YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true ./yq --yaml-sort-keys-preserve-anchors=false 'sort_keys(.) | keys | join(",")')"
 }
 
+testSortExpandedFilesWithTypedKeys() {
+  printf '%s\n' 'z: old' 'a: old' "'1': text" '1: number' > "$dir/left.yml"
+  printf '%s\n' 'a: &cfg 42' 'z: *cfg' > "$dir/right.yml"
+  ./yq ea --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors \
+    '(select(fi == 0) | explode(..)) * (select(fi == 1) | explode(..)) | sort_keys(..)' \
+    "$dir/left.yml" "$dir/right.yml" > "$dir/sorted.yml"
+  assertEquals 0 "$?"
+  result=$(./yq 'to_entries | map([(.key | tag), .key, .value] | join(":")) | join(",")' "$dir/sorted.yml")
+  assertEquals '!!str:1:text,!!int:1:number,!!str:a:42,!!str:z:42' "$result"
+}
+
 testXmlSettings() {
   input='<?xml version="1.0"?>\n<!DOCTYPE t SYSTEM "x">\n<x:a xmlns:x="u" k="v">t<b/></x:a>\n'
   assertEnvMatchesFlag xml-attribute-prefix @ -p=xml -oy .

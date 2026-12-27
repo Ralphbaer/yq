@@ -60,6 +60,14 @@ EOL
   actual=$(./yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json 'sort_keys(.recv) | .recv' test.yml | ./yq -p=json -o=json -I0 '[.a, .z]')
   assertContains "$expected" "inherited"
   assertEquals "$expected" "$actual"
+
+  actual=$(./yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json -I0 'explode(..) | sort_keys(.recv) | .recv' test.yml)
+  assertEquals '{"a":{"real":"inherited"},"z":{"real":"inherited"}}' "$actual"
+
+  expected=$(./yq -o=json '.recv' test.yml | ./yq -p=json -o=json -I0 '[.a, .z]')
+  actual=$(./yq -o=json '.recv' test.yml | ./yq -p=json -o=json --yaml-sort-keys-preserve-anchors 'sort_keys(..)' | ./yq -p=json -o=json -I0 '[.a, .z]')
+  assertContains "$expected" "inherited"
+  assertEquals "$expected" "$actual"
 }
 
 testOutputYamlRawDefault() {
