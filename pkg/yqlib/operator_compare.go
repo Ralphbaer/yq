@@ -41,8 +41,8 @@ func compare(prefs compareTypePref) func(d *dataTreeNavigator, context Context, 
 				return nil, fmt.Errorf("%v (%v) cannot be subtracted from %v", rhs.Tag, rhs.GetNicePath(), lhs.Tag)
 			}
 			// The result owns a copy of its key, whose order must reflect earlier sorts.
-			if context.pendingKeySorts != nil && lhs.Key != nil && (len(lhs.Key.Content) > 0 || lhs.Key.Key != nil) {
-				context.pendingKeySorts.flush()
+			if pending := context.pendingKeySorts; pending != nil && pending.copiedOrderIsPending(lhs.Key, true) {
+				pending.flush()
 			}
 			target := lhs.CopyWithoutContent()
 			boolV, err := compareScalars(context, prefs, lhs, rhs)

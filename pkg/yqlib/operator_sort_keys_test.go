@@ -393,11 +393,17 @@ func TestSortKeysChainedFieldPaths(t *testing.T) {
 
 func TestSortKeysBeforeComparisonCopiesAKey(t *testing.T) {
 	enableAnchorKeySort(t)
-	const input = "? {z: first, a: second}\n: 1\nye: 2\na: 3"
-	const expr = `((.[""] | key), .) | sort_keys(select(has("z") or has((.[""] > 0) | key | .[] | key))) | select(has("ye")) | keys | .[-2:] | join(",")`
-	got, err := evaluateSortExpression(expr, input)
-	if err != nil || strings.TrimSpace(got) != "a,ye" {
-		t.Fatalf("got %q, want a,ye, error %v", got, err)
+	for _, tc := range []struct{ key, read string }{
+		{"{z: first, a: second}", "key"},
+		{"{inner: {z: first, a: second}}", "key | .inner"},
+		{"[{z: first, a: second}]", "key | .[0]"},
+	} {
+		input := "? " + tc.key + "\n: 1\nye: 2\na: 3"
+		expr := `((.[""] | ` + tc.read + `), .) | sort_keys(select(has("z") or has((.[""] > 0) | ` + tc.read + ` | .[] | key))) | select(has("ye")) | keys | .[-2:] | join(",")`
+		got, err := evaluateSortExpression(expr, input)
+		if err != nil || strings.TrimSpace(got) != "a,ye" {
+			t.Fatalf("%s: got %q, want a,ye, error %v", tc.read, got, err)
+		}
 	}
 }
 
@@ -593,6 +599,7 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 				{"recursive", `sort_keys(..)`},
 				{"piped", `.. | select(kind == "map") | sort_keys(.) | keys`},
 				{"path", `.. | select(kind == "map") | sort_keys(.y) | keys`},
+				{"parent", `.. | select(kind == "map") | sort_keys(parent) | keys`},
 				{"bracket", `.. | select(kind == "map") | sort_keys(.["y"]) | keys`},
 				{"mixed-path", `.. | select(kind == "map") | sort_keys(.y["y"]) | keys`},
 				{"bracket-path", `.. | select(kind == "map") | sort_keys(.["y"]["y"]) | keys`},
@@ -719,12 +726,19 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
-			source.WriteString("}, metadata: {z: &m info, a: *m}}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
+			source.WriteString("}, metadata: {z: &m info, a: *m}, ? {z: last, a: first} : 1}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
 			input := source.String()
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
+			b.Run("variable", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.bundle.settings ref $target | .refs[] | sort_keys($target)`)
+			})
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
+			b.Run("comparison-key", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.[""] > 0) | .settings) | select(false)`)
+			})
 			for _, tc := range []struct{ name, predicate string }{
 				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},
+				{"metadata", `di == 0 and line >= 0 and style == "flow"`},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
 					benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(select("+tc.predicate+")) | select(false)")

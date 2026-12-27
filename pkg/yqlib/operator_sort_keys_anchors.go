@@ -44,8 +44,10 @@ func canBatchKeySort(expr *ExpressionNode) bool {
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType, valueOpType, emptyOpType, traversePathOpType,
-		getKindOpType, getTagOpType, getKeyOpType, isKeyOpType, getAnchorOpType, getAliasOpType, lengthOpType, notOpType:
+	case selfReferenceOpType, valueOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
+		getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
+		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
+		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
 		return true
 	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
 		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
@@ -98,6 +100,27 @@ func (b *sortMapBatch) contains(node *CandidateNode) bool {
 	}
 	_, seen := b.selected[node]
 	return seen
+}
+
+// Follow the edges CandidateNode.doCopy copies. AddChildren copies mapping keys
+// with their metadata and gives values their new parent's key or sequence index.
+func (b *sortMapBatch) copiedOrderIsPending(node *CandidateNode, copyKey bool) bool {
+	if node == nil || len(b.maps) == 0 {
+		return false
+	}
+	if node.Kind == MappingNode && b.contains(node) {
+		return true
+	}
+	if copyKey && node.Key != nil && b.copiedOrderIsPending(node.Key, true) {
+		return true
+	}
+	for i, child := range node.Content {
+		childKeepsKey := node.Kind == MappingNode && i%2 == 0
+		if b.copiedOrderIsPending(child, childKeepsKey) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *sortMapBatch) add(matches *list.List) {
