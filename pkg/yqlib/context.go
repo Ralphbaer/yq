@@ -15,8 +15,8 @@ type Context struct {
 	arrayPadding   *arrayPaddingBudget   // limits padding across a whole file or evaluation
 	aliasExpansion *aliasExpansionBudget // limits alias expansion across a whole evaluation
 
-	// Selections can observe earlier sorts while reading or changing the same nodes.
-	pendingKeySorts *sortMapBatch
+	// Traversal mutations invalidate cached results from earlier inputs to sort_keys.
+	activeKeySort *sortMapBatch
 }
 
 // newEvaluationContext starts a new evaluation, with its own totals for the limits on resource use.

@@ -3,7 +3,6 @@ package yqlib
 import (
 	"container/list"
 	"fmt"
-	"strings"
 
 	"github.com/elliotchance/orderedmap"
 )
@@ -157,11 +156,9 @@ func traverseArrayIndices(context Context, matchingNode *CandidateNode, indicesT
 	}
 
 	if matchingNode.Tag == "!!null" {
+		context.activeKeySort.invalidate()
 		log.Debugf("OperatorArrayTraverse got a null - turning it into an empty array")
 		// auto vivification
-		if context.pendingKeySorts != nil {
-			context.pendingKeySorts.flush()
-		}
 		matchingNode.Tag = ""
 		matchingNode.Kind = SequenceNode
 		//check that the indices are numeric, if not, then we should create an object
@@ -226,8 +223,8 @@ func traverseArrayWithIndices(context Context, node *CandidateNode, indices []*C
 		if err := checkArrayPadding(context, index, contentLength); err != nil {
 			return nil, err
 		}
-		if contentLength <= index && context.pendingKeySorts != nil {
-			context.pendingKeySorts.flush()
+		if contentLength <= index {
+			context.activeKeySort.invalidate()
 		}
 		for contentLength <= index {
 			if contentLength == 0 {
@@ -263,7 +260,7 @@ func keyMatches(key *CandidateNode, wantedKey string, exactKeyMatch bool) bool {
 
 func traverseMap(context Context, matchingNode *CandidateNode, keyNode *CandidateNode, prefs traversePreferences, splat bool) (*list.List, error) {
 	var newMatches = orderedmap.NewOrderedMap()
-	doTraverseMap(newMatches, matchingNode, keyNode.Value, prefs, splat, context.pendingKeySorts)
+	doTraverseMap(newMatches, matchingNode, keyNode.Value, prefs, splat)
 
 	if !splat && !prefs.DontAutoCreate && !context.DontAutoCreate && newMatches.Len() == 0 {
 		log.Debugf("no matches, creating one for %v", NodeToString(keyNode))
@@ -311,9 +308,6 @@ type mapTraversal struct {
 	prefs     traversePreferences
 	splat     bool
 
-	pendingKeySorts  *sortMapBatch
-	literalMergeRead bool
-
 	// the merged maps and sequences visited so far in this direction
 	visited        map[*CandidateNode]bool
 	reachedAgain   bool
@@ -322,17 +316,8 @@ type mapTraversal struct {
 	settledMatches map[string]bool
 }
 
-func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wantedKey string, prefs traversePreferences, splat bool, pending *sortMapBatch) {
+func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wantedKey string, prefs traversePreferences, splat bool) {
 	traversal := mapTraversal{wantedKey: wantedKey, prefs: prefs, splat: splat, matches: newMatches}
-	if pending != nil {
-		if splat || (!prefs.ExactKeyMatch && strings.ContainsAny(wantedKey, "*?")) {
-			traversal.pendingKeySorts = pending
-		} else if pending.cache.fixMergeAnchorToSpec && !prefs.DontFollowAlias && !ConfiguredYamlPreferences.FixMergeAnchorToSpec {
-			// A Go caller can select spec ordering for sorting while lookups still use legacy precedence.
-			traversal.pendingKeySorts = pending
-			traversal.literalMergeRead = true
-		}
-	}
 	traversal.visitMap(node)
 
 	if traversal.reachedAgain && newMatches.Len() > 0 {
@@ -343,23 +328,7 @@ func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wante
 	}
 }
 
-func (t *mapTraversal) readsKeyOrder(node *CandidateNode) bool {
-	if !t.literalMergeRead {
-		return true
-	}
-	for i := 0; i < len(node.Content); i += 2 {
-		key := node.Content[i]
-		if key.Tag == "!!merge" && key.Value != t.wantedKey {
-			return true
-		}
-	}
-	return false
-}
-
 func (t *mapTraversal) visitMap(node *CandidateNode) {
-	if t.pendingKeySorts != nil && t.pendingKeySorts.mayReorder(node) && t.readsKeyOrder(node) {
-		t.pendingKeySorts.flushForRead()
-	}
 	// value.Content is a concatenated array of key, value,
 	// so keys are in the even indices, values in odd.
 	entries := len(node.Content) / 2

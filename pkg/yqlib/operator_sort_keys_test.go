@@ -299,17 +299,17 @@ func TestSortKeysBatchKeepsDistinctMaps(t *testing.T) {
 	if len(batch.maps) != 2 || batch.maps[0] != first || batch.maps[1] != second {
 		t.Fatalf("expected both maps once in encounter order, got %v", batch.maps)
 	}
-	batch.flushForRead()
+	batch.sort(true)
 	batch.add(&input)
 	if len(batch.maps) != 0 {
-		t.Fatal("read-only observation scheduled completed maps again")
+		t.Fatal("a second selection scheduled an already sorted map")
 	}
-	batch.flush() // A mutation can invalidate the completed maps even with no pending work.
+	batch.invalidate()
 	batch.add(&input)
 	if len(batch.maps) != 2 {
 		t.Fatal("maps were skipped after a mutation")
 	}
-	batch.flush()
+	batch.sort(false)
 	if len(batch.maps) != 0 || batch.selected != nil || batch.completed != nil || batch.cache.spans != nil {
 		t.Fatal("finished batch retained maps")
 	}
@@ -341,13 +341,44 @@ func TestSortKeysRemembersAnchorFreeSubtreesUntilMutation(t *testing.T) {
 	plain := docs.Front().Value.(*CandidateNode).Content[1]
 	var batch sortMapBatch
 	batch.add(docs)
-	batch.flushForRead()
+	batch.sort(true)
 	if hasAnchors, found := batch.cache.anchorPresence[plain]; !found || hasAnchors {
 		t.Fatal("the read discarded the known anchor-free subtree")
 	}
-	batch.flush()
+	batch.invalidate()
 	if batch.cache.anchorPresence != nil {
 		t.Fatal("a mutation retained stale anchor information")
+	}
+}
+
+func TestSortKeysTraversalInvalidatesCache(t *testing.T) {
+	for _, tc := range []struct {
+		input, path string
+		mutates     bool
+	}{
+		{"null", `.["absent"]`, true},
+		{"[1]", ".[3]", true},
+		{"[1]", ".[0]", false},
+	} {
+		nodes, err := ReadDocuments(strings.NewReader(tc.input), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		expr, err := getExpressionParser().ParseExpression(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sorted := &CandidateNode{Kind: MappingNode}
+		batch := sortMapBatch{completed: map[*CandidateNode]bool{sorted: true}}
+		context := newEvaluationContext(nodes)
+		context.activeKeySort = &batch
+		child := context.SingleReadonlyChildContext(nodes.Front().Value.(*CandidateNode))
+		if _, err := NewDataTreeNavigator().GetMatchingNodes(child, expr); err != nil {
+			t.Fatal(err)
+		}
+		if batch.completed[sorted] == tc.mutates {
+			t.Fatalf("traversing %s on %s: cache retained %v", tc.path, tc.input, batch.completed[sorted])
+		}
 	}
 }
 
@@ -448,27 +479,41 @@ func TestSortKeysBeforeLiteralMergeLookup(t *testing.T) {
 
 func TestSortKeysStreamInFreshProcess(t *testing.T) {
 	const child = "YQ_TEST_SORT_STREAM"
-	if os.Getenv(child) != "1" {
+	entryPoint := os.Getenv(child)
+	if entryPoint == "" {
 		testBinary, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
-		command := exec.Command(testBinary, "-test.run=^TestSortKeysStreamInFreshProcess$")
-		command.Env = append(os.Environ(), child+"=1")
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("fresh Go process: %v\n%s", err, output)
+		for _, method := range []string{"EvaluateFiles", "EvaluateNew"} {
+			command := exec.Command(testBinary, "-test.run=^TestSortKeysStreamInFreshProcess$")
+			command.Env = append(os.Environ(), child+"="+method)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("%s in fresh Go process: %v\n%s", method, err, output)
+			}
 		}
 		return
 	}
-	file := filepath.Join(t.TempDir(), "anchors.yml")
-	if err := os.WriteFile(file, []byte("c: &c 0\na: *c\nb: 2\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+
 	var out bytes.Buffer
 	prefs := NewDefaultYamlPreferences()
 	evaluator := prefs.WithAnchorPreservingKeySort().NewStreamEvaluator()
 	printer := NewPrinter(NewYamlEncoder(prefs), NewSinglePrinterWriter(&out))
-	err := evaluator.EvaluateFiles(`sort_keys(.) | keys | join(",")`, []string{file}, printer, NewYamlDecoder(prefs))
+	const input = "{c: &c 0, a: *c, b: 2}"
+	const sort = `sort_keys(.) | keys | join(",")`
+	var err error
+	switch entryPoint {
+	case "EvaluateFiles":
+		file := filepath.Join(t.TempDir(), "anchors.yml")
+		if err := os.WriteFile(file, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = evaluator.EvaluateFiles(sort, []string{file}, printer, NewYamlDecoder(prefs))
+	case "EvaluateNew":
+		err = evaluator.EvaluateNew(strconv.Quote(input)+" | from_yaml | "+sort, printer)
+	default:
+		t.Fatalf("unknown streaming entry point %q", entryPoint)
+	}
 	if err != nil || strings.TrimSpace(out.String()) != "b,c,a" {
 		t.Fatalf("got %q, %v", out.String(), err)
 	}
@@ -903,6 +948,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
 			b.Run("comparison-key", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.[""] > 0) | .settings) | select(false)`)
+			})
+			b.Run("keys-predicate", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.flags | keys) | .settings) | select(false)`)
 			})
 			b.Run("sorted-map-iteration", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.flags[]) | (.settings, .flags)) | select(false)`)

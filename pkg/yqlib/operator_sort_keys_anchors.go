@@ -11,56 +11,48 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	batch := sortMapBatch{cache: sortKeyCache{fixMergeAnchorToSpec: d.prefs.fixMergeAnchorToSpec}}
 	if selector == nil || selector.Operation.OperationType == selfReferenceOpType {
 		batch.add(context.MatchingNodes)
-		batch.flush()
+		batch.sort(false)
 		return context, nil
 	}
 
 	selection := context
-	canGroup := context.MatchingNodes.Len() > 1 && canBatchKeySort(selector)
-	if canGroup {
-		selection.pendingKeySorts = &batch
+	reuse := context.MatchingNodes.Len() > 1 && canReuseKeySorts(selector)
+	if reuse {
+		selection.activeKeySort = &batch
 	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
 		result, err := d.GetMatchingNodes(selection.SingleReadonlyChildContext(input), selector)
 		if err != nil {
-			batch.flush() // Earlier inputs are still sorted when a later one fails.
 			return Context{}, err
 		}
 		batch.add(result.MatchingNodes)
-		if !canGroup {
-			batch.flush() // The next input can observe or change this match.
-		}
+		batch.sort(reuse)
 	}
-	batch.flush()
 	return context, nil
 }
 
-// These selectors depend on values or node metadata. Their handlers finish
-// earlier sorts before reading key order, copying a collection key or changing a receiver.
-func canBatchKeySort(expr *ExpressionNode) bool {
+// These selectors only read nodes, apart from the null conversions and array
+// growth that explicitly invalidate the active sort's cache.
+func canReuseKeySorts(expr *ExpressionNode) bool {
 	if expr == nil {
 		return true
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
+	case valueOpType, keysOpType, selfReferenceOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
 		getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
 		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
 		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
 		return true
-	case valueOpType:
-		// The Go API can supply a live value. Copying its content or key can observe an earlier sort.
-		value := op.CandidateNode
-		return value != nil && value.Kind == ScalarNode && value.Key == nil && len(value.Content) == 0
 	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
 		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
-		return canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS)
+		return canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS)
 	case stringInterpolationOpType:
 		return !strings.Contains(op.StringValue, `\(`)
 	case traverseArrayOpType:
 		return expr.RHS != nil && expr.RHS.Operation.OperationType == collectOpType &&
-			canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS.RHS)
+			canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS.RHS)
 	default:
 		return false
 	}
@@ -116,31 +108,6 @@ func (b *sortMapBatch) contains(node *CandidateNode) bool {
 	return seen
 }
 
-func (b *sortMapBatch) mayReorder(node *CandidateNode) bool {
-	return node.Kind == MappingNode && b.contains(node) && b.cache.localKeyOrder(node) != keepKeyOrder
-}
-
-// Follow the edges CandidateNode.doCopy copies. AddChildren copies mapping keys
-// with their metadata and gives values their new parent's key or sequence index.
-func (b *sortMapBatch) copiedOrderIsPending(node *CandidateNode, copyKey bool) bool {
-	if node == nil || len(b.maps) == 0 {
-		return false
-	}
-	if b.mayReorder(node) {
-		return true
-	}
-	if copyKey && node.Key != nil && b.copiedOrderIsPending(node.Key, true) {
-		return true
-	}
-	for i, child := range node.Content {
-		childKeepsKey := node.Kind == MappingNode && i%2 == 0
-		if b.copiedOrderIsPending(child, childKeepsKey) {
-			return true
-		}
-	}
-	return false
-}
-
 func (b *sortMapBatch) add(matches *list.List) {
 	for el := matches.Front(); el != nil; el = el.Next() {
 		node := el.Value.(*CandidateNode)
@@ -157,34 +124,32 @@ func (b *sortMapBatch) add(matches *list.List) {
 	}
 }
 
-// A read can force pending sorts without invalidating their results.
-func (b *sortMapBatch) flushForRead() {
-	if b.completed == nil {
-		b.completed = make(map[*CandidateNode]bool, len(b.maps))
+func (b *sortMapBatch) invalidate() {
+	if b != nil {
+		*b = sortMapBatch{cache: sortKeyCache{fixMergeAnchorToSpec: b.cache.fixMergeAnchorToSpec}}
 	}
-	for _, node := range b.maps {
-		b.completed[node] = true
-	}
-	b.cache.extendOnOverlap = true
-	b.sortPending()
 }
 
-func (b *sortMapBatch) flush() {
-	b.completed = nil
-	b.cache.extendOnOverlap = false
-	b.sortPending()
-	b.cache = sortKeyCache{fixMergeAnchorToSpec: b.cache.fixMergeAnchorToSpec}
-}
-
-func (b *sortMapBatch) sortPending() {
+func (b *sortMapBatch) sort(reuse bool) {
 	if len(b.maps) == 0 {
 		return
 	}
+	if reuse {
+		if b.completed == nil {
+			b.completed = make(map[*CandidateNode]bool, len(b.maps))
+		}
+		for _, node := range b.maps {
+			b.completed[node] = true
+		}
+	}
 	cache := &b.cache
 	cache.selected = b.selected
+	cache.extendOnOverlap = reuse
 	cache.roots = nil
 	if cache.selected != nil {
-		cache.roots = make(map[*CandidateNode]*CandidateNode)
+		if !reuse || len(cache.spans) == 0 {
+			cache.roots = make(map[*CandidateNode]*CandidateNode)
+		}
 		for _, node := range b.maps {
 			cache.selected[node] = cache.keyOrderFor(node)
 		}
@@ -200,6 +165,9 @@ func (b *sortMapBatch) sortPending() {
 	}
 	b.maps = nil
 	b.selected = nil
+	if !reuse {
+		b.invalidate()
+	}
 }
 
 func keysInOrder(content []*CandidateNode) bool {
@@ -220,7 +188,7 @@ func (c *sortKeyCache) sortMap(node *CandidateNode, needsIndex bool) {
 	slices.SortStableFunc(order, func(i, j int) int { return strings.Compare(content[2*i].Value, content[2*j].Value) })
 	if needsIndex {
 		if _, indexed := c.spans[node]; !indexed {
-			if c.selected != nil {
+			if c.roots != nil {
 				c.indexIfNeeded(c.outermost(node))
 			}
 			// References reached via aliases or constructed values can lie outside root.
@@ -464,7 +432,7 @@ func (c *sortKeyCache) indexIfNeeded(root *CandidateNode) {
 		c.spans[root] = sortKeySpan{} // Remember even an anchor-free enclosing root.
 	}
 	if overlap {
-		// Child-first reads can otherwise rebuild the entire index for each parent.
+		// Child-first selections can otherwise rebuild the entire index for each parent.
 		// Include at most one more subtree's worth of nodes above this observed overlap.
 		if enclosing := enclosingSortRoot(root, size); enclosing != root {
 			c.index(enclosing, nil)
