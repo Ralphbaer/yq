@@ -9,6 +9,12 @@ import (
 
 var yamlFormatScenarios = []formatScenario{
 	{
+		description: "keep the header and non-breaking space after inline dashes",
+		skipDoc:     true,
+		input:       "# header\r\n--- ---\u00a0\r\n",
+		expected:    "# header\r\n---\r\n---\u00a0\r\n",
+	},
+	{
 		description: "inline separator followed by three dashes at EOF",
 		skipDoc:     true,
 		input:       "--- ---",

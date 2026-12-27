@@ -18,7 +18,7 @@ var (
 	separatorLineRe     = regexp.MustCompile(`^\s*---\s*$`)
 	separatorPrefixRe   = regexp.MustCompile(`^\s*---\s+`)
 	// go-yaml recognises NEL, LS and PS as line breaks as well as CR and LF.
-	inlineSeparatorRe = regexp.MustCompile(`^\s*---[ \t]+---($|[ \t\r\n\x85\x{2028}\x{2029}])`)
+	inlineSeparatorRe = regexp.MustCompile(`^---[ \t]+---($|[ \t\r\n\x85\x{2028}\x{2029}])`)
 )
 
 type yamlDecoder struct {
@@ -89,7 +89,7 @@ func (dec *yamlDecoder) processReadStream(reader *bufio.Reader) (io.Reader, stri
 			sb.WriteString("$yqDocSeparator$")
 			sb.WriteString(sepNewline)
 			// Keep the original line if moving the scalar to column one would start a new document.
-			if !inlineSeparatorRe.MatchString(line) {
+			if !inlineSeparatorRe.MatchString(trimmed) {
 				remainder := line[len(match):]
 				reader = bufio.NewReader(io.MultiReader(strings.NewReader(remainder+newline), reader))
 				continue
