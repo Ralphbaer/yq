@@ -98,6 +98,10 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`sort_keys(.)`, `to_entries | [.[] | .value] | join(",")`, "string,number,tail",
 		},
 		{
+			"typed keys with the same spelling during fallback", "z: &v anchor\n'1': *v\n1: free",
+			`sort_keys(.)`, `to_entries | [.[] | [(.key | tag), .key] | join(":")] | join(",")`, "!!str:z,!!str:1,!!int:1",
+		},
+		{
 			"alias following the sorted map", "map: {z: &x first, a: &x second}\nafter: *x",
 			`sort_keys(.map)`, `.after | explode(.)`, "second",
 		},
