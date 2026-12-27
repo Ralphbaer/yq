@@ -164,7 +164,7 @@ func (o *CandidateNode) UnmarshalGoccyYAML(node ast.Node, cm yaml.CommentMap, an
 		if err != nil {
 			return err
 		}
-		o.Anchor = anchorNode.Name.String()
+		o.resetAnchor(anchorNode.Name.String())
 		anchorMap[o.Anchor] = o
 
 	case ast.AliasType:

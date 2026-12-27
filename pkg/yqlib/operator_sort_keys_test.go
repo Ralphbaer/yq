@@ -239,6 +239,49 @@ var sortKeysOperatorScenarios = []expressionScenario{
 		expected:    []string{"D0, P[z], (!!str)::second\n"},
 	},
 	{
+		skipDoc:      true,
+		skipForGoccy: true, // goccy rejects integer 1 and string "1" in the same mapping.
+		description:  "Reordering typed keys preserves an alias to the same copied mapping",
+		document:     "{src: &x {1: number, '1': string}, use: *x}",
+		expression:   `{"z": [.src], "m": [.use], "a": [.src]} | .z[0] |= (to_entries | reverse | from_entries) | sort_keys(.) | to_yaml | from_yaml | .z[0] = "edited" | .m[0] | explode(.)`,
+		expected:     []string{"D0, P[m 0], (!!str)::edited\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Reassigning an anchor name on the same node creates a new declaration",
+		document:    "{src: &x same, use: *x}",
+		expression:  `.src as $old | (.src anchor = "y") | (.src anchor = "x") | {"a": $old, "z": .use, "b": .src} | sort_keys(.) | to_yaml | from_yaml | .a = "first" | .b = "second" | .z | explode(.)`,
+		expected:    []string{"D0, P[z], (!!str)::second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A detached merged result uses its local declaration when assigned back into a map",
+		document:    "{outer: &x old, map: {a: *x}}",
+		expression:  `.outer as $d | .map |= (. * {"z": $d} | sort_keys(.)) | to_yaml | from_yaml | .outer = "outside" | .map.z = "inside" | .map.a | explode(.)`,
+		expected:    []string{"D0, P[map a], (!!str)::inside\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Adding an unused anchor inside a copy preserves its alias binding",
+		document:    "{src: &x [1], use: *x}",
+		expression:  `{"z": .src} + {"m": .use} + {"a": .src} | .z[0] anchor = "extra" | sort_keys(.) | to_yaml | from_yaml | .z = "edited" | .m | explode(.)`,
+		expected:    []string{"D0, P[m], (!!str)::edited\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A changed custom-tagged copy cannot replace the alias source",
+		document:    "{src: &x !Ref blue, use: *x}",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = "green" | sort_keys(.) | to_yaml | from_yaml | .m | explode(.) | to_string`,
+		expected:    []string{"D0, P[m], (!!str)::blue\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A selected merged map can use a definition in its enclosing document",
+		document:    "[{outer: placeholder, map: {z: placeholder, a: placeholder}}, {outer: &x external, map: {a: *x, z: &x local}}]",
+		expression:  ".[0] * .[1] | sort_keys(.map) | to_yaml | from_yaml | .map.a | explode(.)",
+		expected:    []string{"D0, P[0 map a], (!!str)::external\n"},
+	},
+	{
 		skipDoc:     true,
 		description: "An outer anchor does not replace a retained definition from the other file",
 		document:    "outside: &x first\nmap: {z: placeholder}",
@@ -378,20 +421,23 @@ func TestSortKeysProgrammaticAnchors(t *testing.T) {
 	}
 }
 
-func TestSortKeysEquivalentScalarCopies(t *testing.T) {
+func TestSortKeysEquivalentCopies(t *testing.T) {
 	for _, tt := range []struct{ name, original, replacement string }{
 		{"binary integer", "1", "0b1"},
 		{"big integer", "!!int 18446744073709551616", "!!int 0x10000000000000000"},
 		{"infinity", ".inf", ".Inf"}, {"NaN", ".nan", ".NaN"},
 		{"timestamp", "!!timestamp 2024-01-01T00:00:00Z", "!!timestamp 2023-12-31T19:00:00-05:00"},
 		{"binary", "!!binary YWJj", "!!binary |\n  YW\n  Jj"},
+		{"typed mapping keys", "{1: one, '1': two}", "{'1': two, 1: one}"},
+		{"reformatted mapping key", "{2: two, 10: ten}", "{0x2: two, 10: ten}"},
+		{"sequence mapping keys", "{? [one] : first, ? [two] : second}", "{? [two] : second, ? [one] : first}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			defs, err := readDocuments(strings.NewReader("src: &x "+tt.original+"\nuse: *x\n"), "input.yml", 0, NewYamlDecoder(ConfiguredYamlPreferences))
 			if err != nil {
 				t.Fatal(err)
 			}
-			expression := `{"z": .src, "m": .use, "a": .src} | .z = (` + strconv.Quote(tt.replacement) + ` | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .z = "edited" | .m | explode(.)`
+			expression := `{"z": .src, "m": .use, "a": .src} | .z = (` + strconv.Quote(tt.replacement) + ` | from_yaml) | .a = (` + strconv.Quote(tt.original) + ` | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .z = "edited" | .m | explode(.)`
 			result, err := NewAllAtOnceEvaluator().EvaluateCandidateNodes(expression, defs)
 			if err != nil {
 				t.Fatal(err)
@@ -427,24 +473,29 @@ func TestSortKeysCopiedAliasSource(t *testing.T) {
 	}
 }
 
-func TestSortKeysNewDeclarationInCopiedNode(t *testing.T) {
-	first := createStringScalarNode("same")
-	first.Anchor = "x"
-	second := first.Copy()
-	err := second.UnmarshalYAML(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Anchor: "x", Value: "same"}, map[string]*CandidateNode{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
-	root.AddKeyValueChild(createStringScalarNode("a"), first)
-	root.AddKeyValueChild(createStringScalarNode("z"), &CandidateNode{Kind: AliasNode, Value: "x", Alias: second})
-	root.AddKeyValueChild(createStringScalarNode("b"), second)
-	result, err := NewAllAtOnceEvaluator().EvaluateNodes(`sort_keys(.) | to_yaml | from_yaml | .a="first" | .b="second" | .z | explode(.)`, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := result.Front().Value.(*CandidateNode).Value; got != "second" {
-		t.Fatalf("new declaration resolves to %q", got)
+func TestSortKeysNewDeclarationInReusedNode(t *testing.T) {
+	for _, reuseOriginal := range []bool{false, true} {
+		first := createStringScalarNode("same")
+		first.Anchor = "x"
+		second := first.Copy()
+		if reuseOriginal {
+			first, second = second, first
+		}
+		err := second.UnmarshalYAML(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Anchor: "x", Value: "same"}, map[string]*CandidateNode{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
+		root.AddKeyValueChild(createStringScalarNode("a"), first)
+		root.AddKeyValueChild(createStringScalarNode("z"), &CandidateNode{Kind: AliasNode, Value: "x", Alias: second})
+		root.AddKeyValueChild(createStringScalarNode("b"), second)
+		result, err := NewAllAtOnceEvaluator().EvaluateNodes(`sort_keys(.) | to_yaml | from_yaml | .a="first" | .b="second" | .z | explode(.)`, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := result.Front().Value.(*CandidateNode).Value; got != "second" {
+			t.Fatalf("reuse original %v: new declaration resolves to %q", reuseOriginal, got)
+		}
 	}
 }
 
@@ -453,6 +504,7 @@ func TestSortKeysStreamBindings(t *testing.T) {
 		input, expression, selectValue, want string
 	}{
 		{"source: &x first\n---\na: *x\nb: &x second\nc: *x\n", "sort_keys(.)", ".a", "first"},
+		{"prev: &x first\n---\na: placeholder\nz: &x second\n", `(select(di == 1).a alias = "x") | sort_keys(.)`, ".a", "first"},
 		{"tree: {b: {d: &x first}, c: {ref: *x, d: &x second}, a: {d: &x third, ref: *x}}\n---\ntree: {a: 0}\nafter: *x\n",
 			"sort_keys(.tree)", ".after", "third"},
 	} {
@@ -507,5 +559,43 @@ func TestSortKeysMergedStreamCopy(t *testing.T) {
 	got := evaluate(combined, "(select(di == 0).a = \"edited\") | select(di == 1) | .z | explode(.)")
 	if strings.TrimSpace(got) != "real" {
 		t.Fatalf("editing the source affected the merged copy: %q", got)
+	}
+}
+
+func BenchmarkSortKeysNestedCopiedDefinitions(b *testing.B) {
+	for _, depth := range []int{128, 512, 1024} {
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
+			var source strings.Builder
+			var aliases []string
+			source.WriteString("root: ")
+			for i := range depth {
+				name := "p" + strconv.Itoa(i)
+				source.WriteString("&" + name + " {z: ")
+				aliases = append(aliases, "*"+name)
+			}
+			source.WriteString("done" + strings.Repeat(", a: extra}", depth))
+			source.WriteString("\nuses: [" + strings.Join(aliases, ", ") + "]\n")
+			nodes, err := readDocument(source.String(), "input.yml", 0)
+			if err != nil {
+				b.Fatal(err)
+			}
+			evaluator := NewAllAtOnceEvaluator()
+			copied, err := evaluator.EvaluateCandidateNodes(". * {}", nodes)
+			if err != nil {
+				b.Fatal(err)
+			}
+			nav := NewDataTreeNavigator()
+			context := Context{MatchingNodes: copied}
+			sort, err := getExpressionParser().ParseExpression("sort_keys(.)")
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := nav.GetMatchingNodes(context, sort); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

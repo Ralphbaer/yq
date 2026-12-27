@@ -127,7 +127,7 @@ type CandidateNode struct {
 	document uint // the document index of this node
 	filename *string
 	// Copies of a YAML declaration keep its identity without retaining the source document.
-	copiedAnchor weak.Pointer[CandidateNode]
+	copiedAnchor *anchorIdentity
 
 	Line   int
 	Column int
@@ -144,14 +144,31 @@ type CandidateNode struct {
 	RawExpression *RawExpression
 }
 
-func (n *CandidateNode) anchorOrigin() weak.Pointer[CandidateNode] {
-	if n.Anchor == "" || n.Kind == AliasNode {
-		return weak.Pointer[CandidateNode]{}
+// A decoder or anchor assignment can introduce a new declaration on the same node.
+type anchorIdentity struct {
+	source     weak.Pointer[CandidateNode]
+	generation *byte
+}
+
+func (n *CandidateNode) anchorOrigin() anchorIdentity {
+	if n == nil || n.Anchor == "" || n.Kind == AliasNode {
+		return anchorIdentity{}
 	}
-	if n.copiedAnchor != (weak.Pointer[CandidateNode]{}) {
+	if n.copiedAnchor != nil {
+		return *n.copiedAnchor
+	}
+	return anchorIdentity{source: weak.Make(n)}
+}
+
+func (n *CandidateNode) copyAnchorOrigin() *anchorIdentity {
+	if n.Anchor == "" || n.Kind == AliasNode {
+		return nil
+	}
+	if n.copiedAnchor != nil {
 		return n.copiedAnchor
 	}
-	return weak.Make(n)
+	origin := n.anchorOrigin()
+	return &origin
 }
 
 func (n *CandidateNode) setAnchor(name string) {
@@ -161,8 +178,11 @@ func (n *CandidateNode) setAnchor(name string) {
 }
 
 func (n *CandidateNode) resetAnchor(name string) {
-	n.copiedAnchor = weak.Pointer[CandidateNode]{}
 	n.Anchor = name
+	n.copiedAnchor = nil
+	if name != "" {
+		n.copiedAnchor = &anchorIdentity{source: weak.Make(n), generation: new(byte)}
+	}
 }
 
 func (n *CandidateNode) CreateChild() *CandidateNode {
@@ -477,7 +497,7 @@ func (n *CandidateNode) doCopy(cloneContent bool, cloneKey bool) *CandidateNode 
 
 		document:     n.document,
 		filename:     n.filename,
-		copiedAnchor: n.anchorOrigin(),
+		copiedAnchor: n.copyAnchorOrigin(),
 		fileIndex:    n.fileIndex,
 
 		Line:   n.Line,
@@ -547,7 +567,7 @@ func (n *CandidateNode) UpdateAttributesFrom(other *CandidateNode, prefs assignP
 
 	if !prefs.DontOverWriteAnchor {
 		n.Anchor = other.Anchor
-		n.copiedAnchor = other.anchorOrigin()
+		n.copiedAnchor = other.copyAnchorOrigin()
 	}
 
 	// Preserve EncodeHint for format-specific encoding hints

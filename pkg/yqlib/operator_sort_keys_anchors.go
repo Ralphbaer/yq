@@ -2,10 +2,11 @@ package yqlib
 
 import (
 	"cmp"
+	"encoding/binary"
+	"math"
 	"slices"
 	"strings"
 	"time"
-	"weak"
 
 	yaml "go.yaml.in/yaml/v4"
 )
@@ -36,15 +37,15 @@ type sortKeyEvent struct {
 }
 
 type sortKeyScan struct {
-	targets     map[*CandidateNode]bool
-	maps        []*sortKeyMap
-	anchors     map[string][]sortKeyEvent
-	names       []string
-	uses        map[*CandidateNode]*CandidateNode
-	last        map[string]*CandidateNode
-	comparisons map[[2]*CandidateNode]bool
-	repaired    bool
-	misplaced   map[string]bool
+	targets   map[*CandidateNode]bool
+	maps      []*sortKeyMap
+	anchors   map[string][]sortKeyEvent
+	names     []string
+	uses      map[*CandidateNode]*CandidateNode
+	last      map[string]*CandidateNode
+	values    anchorValueIndex
+	repaired  bool
+	misplaced map[string]bool
 }
 
 func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan sortKeyPlan, documents *sortKeyDocuments) {
@@ -162,7 +163,7 @@ func (s *sortKeyScan) orderUses(root *CandidateNode, name string, after map[*Can
 		return
 	}
 	defs := make(map[*CandidateNode]*sortKeyEvent)
-	var origins map[weak.Pointer[CandidateNode]][]*sortKeyEvent
+	var origins map[anchorIdentity][]*sortKeyEvent
 	var first, last *sortKeyEvent
 	for i := range events {
 		e := &events[i]
@@ -207,14 +208,17 @@ func (s *sortKeyScan) orderUses(root *CandidateNode, name string, after map[*Can
 			if alpha == nil || !s.matches(alpha, source) {
 				local = s.matchingDefinition(source, events, defs, &origins)
 			}
-			if local != nil {
-				if current != nil {
-					def = local
-				} else if outside, _, _ := docs.boundary(root, name); !s.matches(outside, source) {
-					def = local
-				}
+			var outside *CandidateNode
+			if current == nil || local == nil {
+				outside, _, _ = docs.boundary(root, name)
 			}
-		} else if current == nil && source == nil && definitionCount == 1 {
+			if s.matches(outside, source) {
+				def = nil
+			} else if local != nil {
+				def = local
+			}
+		} else if current == nil && source == nil && definitionCount == 1 && root.GetDocument() == 0 {
+			// A name-only alias in a later document can refer to the preceding stream.
 			if prior, _, _ := docs.boundary(root, name); prior == nil {
 				def = first
 			}
@@ -261,7 +265,7 @@ func orderCopiedDeclarations(events []sortKeyEvent, positions map[*CandidateNode
 		}
 		position := declaration{event: e, line: positions[e.node]}
 		if !alphabetical {
-			origin := e.node.anchorOrigin().Value()
+			origin := e.node.anchorOrigin().source.Value()
 			if origin == nil || origin.Line <= 0 || origin.Column <= 0 {
 				return false
 			}
@@ -343,12 +347,12 @@ func (s *sortKeyScan) constrain(name string) {
 	}
 }
 
-func (s *sortKeyScan) matchingDefinition(source *CandidateNode, events []sortKeyEvent, matches map[*CandidateNode]*sortKeyEvent, origins *map[weak.Pointer[CandidateNode]][]*sortKeyEvent) *sortKeyEvent {
+func (s *sortKeyScan) matchingDefinition(source *CandidateNode, events []sortKeyEvent, matches map[*CandidateNode]*sortKeyEvent, origins *map[anchorIdentity][]*sortKeyEvent) *sortKeyEvent {
 	if def, ok := matches[source]; ok {
 		return def
 	}
 	if *origins == nil {
-		*origins = make(map[weak.Pointer[CandidateNode]][]*sortKeyEvent)
+		*origins = make(map[anchorIdentity][]*sortKeyEvent)
 		for i := range events {
 			def := &events[i]
 			if def.node.Kind != AliasNode {
@@ -378,60 +382,6 @@ func nodeOf(e *sortKeyEvent) *CandidateNode {
 	return e.node
 }
 
-func sameKeyBinding(a, b *CandidateNode) bool {
-	if a == b {
-		return true
-	}
-	if a == nil || b == nil || a.Kind != b.Kind || a.Tag != b.Tag || a.Anchor != b.Anchor {
-		return false
-	}
-	if !a.CanVisitValues() {
-		if a.Kind == AliasNode {
-			return a.Value == b.Value && (a.Alias == b.Alias || isAnchorSource(a.Alias, b.Alias))
-		}
-		if a.Value == b.Value || a.Tag == "!!null" {
-			return true
-		}
-		switch a.Tag {
-		case "!!str":
-			return false
-		case "!!int":
-			left, x := parseBigInt(a.Value)
-			right, y := parseBigInt(b.Value)
-			return !x || !y || left.Cmp(right) == 0
-		case "!!bool", "!!float", "!!timestamp", "!!binary":
-			var left, right any
-			x := (&yaml.Node{Kind: yaml.ScalarNode, Tag: a.Tag, Value: a.Value}).Decode(&left)
-			y := (&yaml.Node{Kind: yaml.ScalarNode, Tag: b.Tag, Value: b.Value}).Decode(&right)
-			if x != nil || y != nil {
-				return true
-			}
-			if lt, ok := left.(time.Time); ok {
-				rt, ok := right.(time.Time)
-				return ok && lt.Equal(rt)
-			}
-			if lf, ok := left.(float64); ok {
-				rf, ok := right.(float64)
-				return ok && cmp.Compare(lf, rf) == 0
-			}
-			return left == right
-		default:
-			// An application defines the meaning of a custom tag.
-			return true
-		}
-	}
-	left, right := a.Content, b.Content
-	if len(left) != len(right) {
-		return false
-	}
-	if a.Kind == MappingNode {
-		// Sorting a copied mapping changes its presentation, not its value.
-		left, _ = alphabeticalKeyContent(left)
-		right, _ = alphabeticalKeyContent(right)
-	}
-	return slices.EqualFunc(left, right, sameKeyBinding)
-}
-
 func isAnchorSource(def, source *CandidateNode) bool {
 	if def == nil || source == nil {
 		return false
@@ -439,28 +389,111 @@ func isAnchorSource(def, source *CandidateNode) bool {
 	return def == source || (def.Anchor == source.Anchor && def.anchorOrigin() == source.anchorOrigin())
 }
 
-// The same declaration can be copied into several entries. Compare the values
-// of such copies only when an expression may have changed one of them.
+// An expression can edit one of several copies of the same declaration.
 func (s *sortKeyScan) matches(def, source *CandidateNode) bool {
 	if def == source {
 		return true
 	}
-	if !isAnchorSource(def, source) {
+	if !isAnchorSource(def, source) || def.Kind != source.Kind || def.Tag != source.Tag {
 		return false
 	}
-	if !def.CanVisitValues() {
-		return sameKeyBinding(def, source)
+	if def.Kind == ScalarNode {
+		return def.Value == source.Value || scalarAnchorValue(def) == scalarAnchorValue(source)
 	}
-	pair := [2]*CandidateNode{def, source}
-	if result, known := s.comparisons[pair]; known {
-		return result
+	return s.values.id(def) == s.values.id(source)
+}
+
+func scalarAnchorValue(n *CandidateNode) any {
+	switch n.Tag {
+	case "!!null":
+		return nil
+	case "!!int":
+		if value, ok := parseBigInt(n.Value); ok {
+			return value.String()
+		}
+	case "!!bool", "!!float", "!!timestamp", "!!binary":
+		var value any
+		if err := (&yaml.Node{Kind: yaml.ScalarNode, Tag: n.Tag, Value: n.Value}).Decode(&value); err == nil {
+			switch v := value.(type) {
+			case time.Time:
+				return v.UTC()
+			case float64:
+				if v == 0 {
+					return uint64(0)
+				}
+				if math.IsNaN(v) {
+					return math.Float64bits(math.NaN())
+				}
+				return math.Float64bits(v)
+			default:
+				return v
+			}
+		}
 	}
-	if s.comparisons == nil {
-		s.comparisons = make(map[[2]*CandidateNode]bool)
+	return n.Value
+}
+
+type anchorValue struct {
+	kind  Kind
+	tag   string
+	value any
+}
+
+// Intern each distinct value once. Sequence elements stay ordered, while
+// a mapping is identified by its key/value associations in any presentation order.
+type anchorValueIndex struct {
+	nodes  map[*CandidateNode]uint64
+	values map[anchorValue]uint64
+}
+
+func (index *anchorValueIndex) id(n *CandidateNode) uint64 {
+	if id := index.nodes[n]; id != 0 {
+		return id
 	}
-	result := sameKeyBinding(def, source)
-	s.comparisons[pair] = result
-	return result
+	if index.nodes == nil {
+		index.nodes = make(map[*CandidateNode]uint64)
+		index.values = make(map[anchorValue]uint64)
+	}
+	value := anchorValue{kind: n.Kind, tag: n.Tag}
+	switch n.Kind {
+	case MappingNode:
+		pairs := make([][2]uint64, len(n.Content)/2)
+		for i := range pairs {
+			pairs[i] = [2]uint64{index.id(n.Content[2*i]), index.id(n.Content[2*i+1])}
+		}
+		slices.SortFunc(pairs, func(a, b [2]uint64) int {
+			if c := cmp.Compare(a[0], b[0]); c != 0 {
+				return c
+			}
+			return cmp.Compare(a[1], b[1])
+		})
+		var ids []byte
+		for _, pair := range pairs {
+			ids = binary.AppendUvarint(ids, pair[0])
+			ids = binary.AppendUvarint(ids, pair[1])
+		}
+		value.value = string(ids)
+	case SequenceNode:
+		var ids []byte
+		for _, child := range n.Content {
+			ids = binary.AppendUvarint(ids, index.id(child))
+		}
+		value.value = string(ids)
+	case AliasNode:
+		value.value = struct {
+			name   string
+			source anchorIdentity
+		}{n.Value, n.Alias.anchorOrigin()}
+	default:
+		value.value = scalarAnchorValue(n)
+	}
+	id := index.values[value]
+	if id == 0 {
+		id = uint64(len(index.values)) + 1
+		index.values[value] = id
+	}
+	index.nodes[n] = id
+	return id
 }
 
 func sortKeyBindings(root *CandidateNode, plan sortKeyPlan, positions map[*CandidateNode]int) (map[*CandidateNode]*CandidateNode, map[string]*CandidateNode) {
