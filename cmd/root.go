@@ -39,6 +39,7 @@ func (r *runeValue) Type() string {
 
 func New() *cobra.Command {
 	sortKeysPreserveAnchors := yqlib.SortKeysPreserveAnchors
+	fixMergeAnchorToSpec := yqlib.NewDefaultYamlPreferences().FixMergeAnchorToSpec
 	var rootCmd = &cobra.Command{
 		Use:   "yq",
 		Short: "yq is a lightweight and portable command-line data file processor.",
@@ -73,6 +74,9 @@ yq -P -oy sample.json
 			}
 			if cmd.Flags().Changed("yaml-sort-keys-preserve-anchors") {
 				yqlib.SortKeysPreserveAnchors = sortKeysPreserveAnchors
+			}
+			if yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec != fixMergeAnchorToSpec {
+				yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = fixMergeAnchorToSpec
 			}
 			if cmd.Flags().Changed("max-alias-expansion-nodes") {
 				yqlib.ConfiguredSecurityPreferences.MaxAliasExpansionNodesSet = true
@@ -233,7 +237,7 @@ yq -P -oy sample.json
 		panic(err)
 	}
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.LeadingContentPreProcessing, "header-preprocess", "", true, "Slurp any header comments and separators before processing expression.")
-	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", false, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
+	rootCmd.PersistentFlags().BoolVarP(&fixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", fixMergeAnchorToSpec, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
 	rootCmd.PersistentFlags().BoolVar(&sortKeysPreserveAnchors, "yaml-sort-keys-preserve-anchors", sortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.CompactSequenceIndent, "yaml-compact-seq-indent", "c", false, "Use compact sequence indentation where '- ' is considered part of the indentation.")
 

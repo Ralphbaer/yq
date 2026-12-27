@@ -581,7 +581,7 @@ func mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrde
 		if key.Kind == AliasNode || (isSortMergeKey(key) && key.Value != "<<") {
 			return keepKeyOrder
 		}
-		if ConfiguredYamlPreferences.FixMergeAnchorToSpec || key.Value != "<<" {
+		if key.Value != "<<" || ConfiguredYamlPreferences.FixMergeAnchorToSpec {
 			continue
 		}
 		if source.Kind == SequenceNode && len(source.Content) == 1 {

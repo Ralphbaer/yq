@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"container/list"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,35 +12,57 @@ import (
 )
 
 func TestNewPreservesConfiguredSortKeys(t *testing.T) {
-	previous := yqlib.SortKeysPreserveAnchors
-	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
+	previousSort := yqlib.SortKeysPreserveAnchors
+	previousMerge := yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() {
+		yqlib.SortKeysPreserveAnchors = previousSort
+		yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = previousMerge
+	})
 	yqlib.SortKeysPreserveAnchors = true
+	yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
 
-	New()
-	if !yqlib.SortKeysPreserveAnchors {
-		t.Fatal("constructing the command disabled anchor-preserving key sorting")
+	command := New()
+	if !yqlib.SortKeysPreserveAnchors || !yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec {
+		t.Fatal("constructing the command changed the configured anchor preferences")
+	}
+	t.Setenv("YQ_YAML_FIX_MERGE_ANCHOR_TO_SPEC", "")
+	t.Setenv("YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS", "")
+	command.SetArgs([]string{"eval", "--null-input", "."})
+	command.SetOut(&bytes.Buffer{})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !yqlib.SortKeysPreserveAnchors || yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec {
+		t.Fatal("expected the configured sort preference and the CLI's default merge precedence")
 	}
 }
 
 func TestNewDuringSortKeysEvaluation(t *testing.T) {
+	previous := yqlib.SortKeysPreserveAnchors
+	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
 	yqlib.InitExpressionParser()
 	expression, err := yqlib.ExpressionParser.ParseExpression("sort_keys(.)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodes := list.New()
-	nodes.PushBack(&yqlib.CandidateNode{Kind: yqlib.MappingNode})
 	navigator := yqlib.NewDataTreeNavigator()
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		New()
-	}()
-	_, err = navigator.GetMatchingNodes(yqlib.Context{MatchingNodes: nodes}, expression)
-	<-done
-	if err != nil {
-		t.Fatal(err)
+	for _, preserve := range []bool{false, true} {
+		yqlib.SortKeysPreserveAnchors = preserve
+		nodes, err := yqlib.ReadDocuments(strings.NewReader("z: &v {c: 0}\na: *v\n<<: *v\n"), yqlib.NewYamlDecoder(yqlib.ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			New()
+		}()
+		_, err = navigator.GetMatchingNodes(yqlib.Context{MatchingNodes: nodes}, expression)
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
