@@ -23,6 +23,7 @@ func NewAllAtOnceEvaluator() Evaluator {
 	return (EvaluationPreferences{}).NewAllAtOnceEvaluator()
 }
 
+// NewAllAtOnceEvaluator evaluates expressions over all input documents together with these preferences.
 func (p EvaluationPreferences) NewAllAtOnceEvaluator() Evaluator {
 	InitExpressionParser()
 	return &allAtOnceEvaluator{treeNavigator: p.NewDataTreeNavigator()}

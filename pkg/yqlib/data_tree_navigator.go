@@ -31,6 +31,7 @@ func NewDataTreeNavigator() DataTreeNavigator {
 	return (EvaluationPreferences{}).NewDataTreeNavigator()
 }
 
+// NewDataTreeNavigator uses these preferences when evaluating expressions against candidate nodes.
 func (p EvaluationPreferences) NewDataTreeNavigator() DataTreeNavigator {
 	return &dataTreeNavigator{prefs: p}
 }

@@ -20,6 +20,7 @@ func NewStringEvaluator() StringEvaluator {
 	return (EvaluationPreferences{}).NewStringEvaluator()
 }
 
+// NewStringEvaluator uses these preferences for both Evaluate and EvaluateAll.
 func (p EvaluationPreferences) NewStringEvaluator() StringEvaluator {
 	return &stringEvaluator{treeNavigator: p.NewDataTreeNavigator()}
 }

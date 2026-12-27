@@ -53,6 +53,7 @@ func NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWr
 	return (EvaluationPreferences{}).NewMultiPrinterWriter(expression, format)
 }
 
+// NewMultiPrinterWriter uses these preferences when evaluating the split filename expression.
 func (p EvaluationPreferences) NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWriter {
 	extension := "yml"
 

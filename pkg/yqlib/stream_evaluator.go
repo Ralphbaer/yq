@@ -25,6 +25,7 @@ func NewStreamEvaluator() StreamEvaluator {
 	return (EvaluationPreferences{}).NewStreamEvaluator()
 }
 
+// NewStreamEvaluator processes one input document at a time with these preferences.
 func (p EvaluationPreferences) NewStreamEvaluator() StreamEvaluator {
 	return &streamEvaluator{treeNavigator: p.NewDataTreeNavigator()}
 }
