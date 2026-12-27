@@ -44,9 +44,10 @@ func canBatchKeySort(expr *ExpressionNode) bool {
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType, valueOpType, getKindOpType, getTagOpType, notOpType:
+	case selfReferenceOpType, valueOpType, getKindOpType, getTagOpType, lengthOpType, notOpType:
 		return true
-	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, andOpType, orOpType, pipeOpType, shortPipeOpType:
+	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
+		andOpType, orOpType, alternativeOpType, pipeOpType, shortPipeOpType:
 		return canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS)
 	case stringInterpolationOpType:
 		return !strings.Contains(op.StringValue, `\(`)
@@ -390,9 +391,9 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 
 	// On a deeply nested map most tokens can belong to one entry. Only names
 	// in the other entries can impose an ordering across the two sides.
-	var shared map[string]bool
+	var namesInOtherEntries map[string]bool
 	if largestSize > total-largestSize {
-		shared = make(map[string]bool)
+		namesInOtherEntries = make(map[string]bool)
 		for i := range entries {
 			if i == largest {
 				continue
@@ -401,9 +402,9 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 				s := c.spans[child]
 				for _, token := range c.tokens[s.start:s.end] {
 					if token.Kind == AliasNode {
-						shared[token.Value] = true
+						namesInOtherEntries[token.Value] = true
 					} else {
-						shared[token.Anchor] = true
+						namesInOtherEntries[token.Anchor] = true
 					}
 				}
 			}
@@ -413,7 +414,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 	for i := range entries {
 		var names map[string]bool
 		if i == largest {
-			names = shared
+			names = namesInOtherEntries
 		}
 		c.entryTokens(&entries[i], names, last)
 	}
