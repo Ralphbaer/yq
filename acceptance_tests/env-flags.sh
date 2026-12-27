@@ -76,6 +76,8 @@ testYamlSettings() {
   assertEnvMatchesFlag yaml-fix-merge-anchor-to-spec true 'explode(.)'
   assertEnvMatchesFlag max-alias-expansion-nodes 0 'explode(.)'
   assertEnvMatchesFlag max-expansion-bytes 0 'explode(.)'
+  input='z: &v value\na: *v\n'
+  assertEnvMatchesFlag yaml-sort-keys-strict true 'sort_keys(.) | keys | join(",")'
   input='# c\n---\na: 1\n'
   assertEnvMatchesFlag header-preprocess false .
 }

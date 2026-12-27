@@ -16,13 +16,14 @@ func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *Exp
 		}
 
 		var cache sortKeyCache
-		if rhs.MatchingNodes.Len() > 1 {
+		if !ConfiguredYamlPreferences.SortKeysStrict && rhs.MatchingNodes.Len() > 1 {
 			cache.presence = make(map[*CandidateNode]bool)
 			cache.selected = make(map[*CandidateNode]bool)
+			cache.roots = make(map[*CandidateNode]*CandidateNode)
 			for match := rhs.MatchingNodes.Front(); match != nil; match = match.Next() {
 				node := match.Value.(*CandidateNode)
-				if node.Kind == MappingNode {
-					cache.selected[node] = true
+				if _, seen := cache.selected[node]; !seen && node.Kind == MappingNode {
+					cache.selected[node] = !keysInOrder(node.Content) && multiplePairsHaveAnchors(node.Content, cache.presence)
 				}
 			}
 		}
@@ -57,7 +58,11 @@ func sortKeys(node *CandidateNode, cache *sortKeyCache) {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(i, j int) int { return strings.Compare(content[2*i].Value, content[2*j].Value) })
-	if multiplePairsHaveAnchors(content, cache.presence) {
+	needsIndex := cache.selected[node]
+	if cache.selected == nil && !ConfiguredYamlPreferences.SortKeysStrict {
+		needsIndex = multiplePairsHaveAnchors(content, nil)
+	}
+	if needsIndex {
 		cache.orderAnchoredKeys(node, order)
 	}
 
@@ -141,6 +146,7 @@ type sortKeySpan struct{ start, end int }
 type sortKeyCache struct {
 	presence map[*CandidateNode]bool
 	selected map[*CandidateNode]bool
+	roots    map[*CandidateNode]*CandidateNode
 	tokens   []*CandidateNode
 	spans    map[*CandidateNode]sortKeySpan
 	names    map[string]*sortKeyPositions
@@ -234,6 +240,23 @@ func (h *readySortKeys) Pop() any {
 	return e
 }
 
+// Cache the highest selected map that needs an index. Siblings can share
+// a long path through containers whose keys already have their final order.
+func (c *sortKeyCache) outermost(node *CandidateNode) *CandidateNode {
+	if node == nil {
+		return nil
+	}
+	if root, seen := c.roots[node]; seen {
+		return root
+	}
+	root := c.outermost(node.Parent)
+	if root == nil && c.selected[node] {
+		root = node
+	}
+	c.roots[node] = root
+	return root
+}
+
 func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
 	if _, exists := c.spans[node]; !exists {
 		if c.spans == nil {
@@ -244,11 +267,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
 		// outermost selected map that also needs anchor-aware sorting.
 		root := node
 		if c.selected != nil {
-			for parent := node.Parent; parent != nil; parent = parent.Parent {
-				if c.selected[parent] && !keysInOrder(parent.Content) && multiplePairsHaveAnchors(parent.Content, c.presence) {
-					root = parent
-				}
-			}
+			root = c.outermost(node)
 		}
 		if _, indexed := c.spans[root]; !indexed {
 			c.index(root)
@@ -382,13 +401,18 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 	}
 }
 
+// Legacy explode recognises even a quoted <<, while traversal checks its tag.
+func sortKeyMayMerge(key *CandidateNode) bool {
+	return key.Tag == "!!merge" || key.Value == "<<"
+}
+
 // In legacy merge mode a later << can override an explicit key. When an
 // alphabetical sort would break an alias, retain the input precedence for
 // keys supplied by a merge. An inherited or nested source can supply any key.
 func constrainMergeKeys(entries []sortKeyEntry) {
 	var merges []int
 	for i := range entries {
-		if entries[i].key.Tag == "!!merge" {
+		if sortKeyMayMerge(entries[i].key) {
 			merges = append(merges, i)
 		}
 	}
@@ -415,7 +439,7 @@ func constrainMergeKeys(entries []sortKeyEntry) {
 			supplied = make(map[string]bool, len(source.Content)/2)
 			for j := 0; j < len(source.Content); j += 2 {
 				key := source.Content[j]
-				if key.Tag == "!!merge" {
+				if key.Kind != ScalarNode || sortKeyMayMerge(key) {
 					supplied = nil
 					break
 				}
@@ -424,7 +448,7 @@ func constrainMergeKeys(entries []sortKeyEntry) {
 		}
 		for j := start; j < end; j++ {
 			other := &entries[j]
-			if supplied != nil && other.key.Tag != "!!merge" && !supplied[other.key.Value] {
+			if supplied != nil && other.key.Kind == ScalarNode && !sortKeyMayMerge(other.key) && !supplied[other.key.Value] {
 				continue
 			}
 			if j < mergeIndex {

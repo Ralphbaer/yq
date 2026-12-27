@@ -457,6 +457,7 @@ Flags:
       --xml-skip-proc-inst              skip over process instructions (e.g. <?xml version="1"?>)
       --xml-strict-mode                 enables strict parsing of XML. See https://pkg.go.dev/encoding/xml for more details.
       --yaml-fix-merge-anchor-to-spec   Fix merge anchor to match YAML spec. Will default to true in late 2025
+      --yaml-sort-keys-strict           Make sort_keys use strict alphabetical order, even if an alias moves before its anchor.
 
 Use "yq [command] --help" for more information about a command.
 ```

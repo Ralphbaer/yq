@@ -12,12 +12,14 @@ diff file1.yml file2.yml
 
 An alias must follow its anchor. If alphabetical order changes an alias binding, `sort_keys` keeps same-name declarations in their input order and takes the first available key alphabetically. This also applies to anchors inside arrays, mapping keys and values, and to names declared more than once. The final declaration of each name stays in effect for aliases after the selected map.
 
-For strictly alphabetical keys with aliases expanded, use `explode(.) | sort_keys(..)`. To force alphabetical order in a map while retaining aliases, use `sort_by(key | to_string)`. For scalar-keyed maps throughout a document, use `(.. | select(kind == "map")) |= sort_by(key | to_string)`. Strict ordering can put an alias before its anchor.
+With `--yaml-fix-merge-anchor-to-spec=false`, the position of a merge key (`<<`) can change which value wins. When anchors constrain the sort, conflicting merge entries keep their input precedence. This can differ from the value produced by the former alphabetical sort.
 
-When two files are merged, an anchor can be overwritten, moved after its alias, or shadowed by a declaration from the other file. Sorting keeps the bindings in the merged YAML. A strict alphabetical sort in earlier versions could incidentally restore a source file's binding. To retain the values from each file, expand the aliases before merging:
+To use the previous strict alphabetical ordering with the same expression, pass `--yaml-sort-keys-strict` or set `YQ_YAML_SORT_KEYS_STRICT=true`. Strict ordering can put an alias before its anchor. In both modes, keys with identical string representations keep their own values and their relative order.
+
+A merge can overwrite an anchor, move it after its alias, or shadow it with a declaration from another file. Sorting keeps the binding a reader sees in the merged YAML. An older alphabetical sort could incidentally restore a source file's value. To materialise each file's aliases and apply YAML merge-key precedence before combining two files, use:
 
 ```bash
-yq ea '(select(fi == 0) | explode(.)) * (select(fi == 1) | explode(.)) | sort_keys(..)' left.yml right.yml
+yq ea --yaml-fix-merge-anchor-to-spec '(select(fi == 0) | explode(.)) * (select(fi == 1) | explode(.)) | sort_keys(..)' left.yml right.yml
 ```
 
 For more advanced sorting, you can use the [sort_by](https://mikefarah.gitbook.io/yq/operators/sort) function on a map, and give it a custom function like `sort_by(key | downcase)`.
