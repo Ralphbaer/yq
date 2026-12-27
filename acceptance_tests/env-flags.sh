@@ -77,17 +77,18 @@ testYamlSettings() {
   assertEnvMatchesFlag max-alias-expansion-nodes 0 'explode(.)'
   assertEnvMatchesFlag max-expansion-bytes 0 'explode(.)'
   input='z: &v value\na: *v\n'
-  assertEnvMatchesFlag yaml-sort-keys-strict true 'sort_keys(.) | keys | join(",")'
+  assertEnvMatchesFlag yaml-sort-keys-preserve-anchors true 'sort_keys(.) | keys | join(",")'
   input='# c\n---\na: 1\n'
   assertEnvMatchesFlag header-preprocess false .
 }
 
-testSortKeysOrderWarning() {
-  input='z: &v first\na: *v\n---\nz: &w second\na: *w\n'
-  printf '%b' "$input" | ./yq 'sort_keys(.)' > /dev/null 2>"$dir/anchor-warning"
-  assertEquals 1 "$(grep -c -- '--yaml-sort-keys-strict' "$dir/anchor-warning")"
-  printf '%b' "$input" | ./yq --yaml-sort-keys-strict 'sort_keys(.)' > /dev/null 2>"$dir/strict-warning"
-  assertEquals "" "$(cat "$dir/strict-warning")"
+testSortKeysPreserveAnchors() {
+  input='c: &c 0\na: *c\nb: 2\n'
+  printf '%b' "$input" | ./yq --yaml-sort-keys-preserve-anchors 'sort_keys(.)' > "$dir/sorted.yml"
+  assertEquals 0 "$(./yq '.a | explode(.)' "$dir/sorted.yml")"
+  assertEquals 'b,c,a' "$(./yq 'keys | join(",")' "$dir/sorted.yml")"
+  assertEquals '{"a":0,"b":2,"c":0}' "$(printf '%b' "$input" | ./yq -o=json -I0 'sort_keys(.)')"
+  assertEquals 'a,b,c' "$(printf '%b' "$input" | YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true ./yq --yaml-sort-keys-preserve-anchors=false 'sort_keys(.) | keys | join(",")')"
 }
 
 testXmlSettings() {

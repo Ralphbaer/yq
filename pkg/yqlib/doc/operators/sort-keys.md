@@ -10,13 +10,18 @@ yq -i -P 'sort_keys(..)' file2.yml
 diff file1.yml file2.yml
 ```
 
-An alias must follow its anchor. If alphabetical order changes an alias binding, `sort_keys` keeps same-name declarations in their input order and takes the first available key alphabetically. This also applies to anchors inside arrays, mapping keys and values, and to names declared more than once. The final declaration of each name stays in effect for aliases after the selected map.
+## Preserve YAML anchor bindings
 
-With `--yaml-fix-merge-anchor-to-spec=false`, the position of a merge key (`<<`) can change which value wins. When anchors constrain the sort, conflicting merge entries keep their input precedence. With a merge sequence or a source declared outside the selected map, the fallback can leave the whole map in its original order. This can differ from the value produced by the former alphabetical sort.
+By default, `sort_keys` sorts alphabetically. For YAML with anchors, use `--yaml-sort-keys-preserve-anchors` to keep each alias bound to the same declaration when the output is read again. For example, given `{c: &c 0, a: *c, b: 2}` in `sample.yml`:
 
-To use the previous strict alphabetical ordering with the same expression, pass `--yaml-sort-keys-strict` or set `YQ_YAML_SORT_KEYS_STRICT=true`. Go callers can set `yqlib.SortKeysStrict` before evaluation. The first affected sort prints a warning naming this flag. Strict ordering can put an alias before its anchor. In both modes, keys with identical string representations keep their own values and their relative order.
+```bash
+yq --yaml-sort-keys-preserve-anchors 'sort_keys(.)' sample.yml
+# {b: 2, c: &c 0, a: *c}
+```
 
-A merge can overwrite an anchor, move it after its alias, or shadow it with a declaration from another file. Sorting keeps the binding a reader sees in the merged YAML. An older alphabetical sort could incidentally restore a source file's value. For example, if `left.yml` contains `{z: old, a: old}` and `right.yml` contains `{a: &cfg 42, z: *cfg}`, the following command gives `{a: 42, z: 42}`.
+The option uses alphabetical order wherever all bindings survive. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. With legacy merge-key precedence, a map containing a nonempty or unknown `<<` source can keep its original order. Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can set `yqlib.SortKeysPreserveAnchors` before evaluation. The option also changes key order when converting anchored YAML to JSON. Use the default for strictly alphabetical JSON keys.
+
+The option preserves the bindings visible in the YAML being sorted. If a previous merge has already shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging:
 
 ```bash
 yq ea --yaml-fix-merge-anchor-to-spec '(select(fi == 0) | explode(..)) * (select(fi == 1) | explode(..)) | sort_keys(..)' left.yml right.yml
@@ -41,24 +46,6 @@ will output
 a: blah
 b: bing
 c: frog
-```
-
-## Sort a map containing an alias
-Given a sample.yml file of:
-```yaml
-c: &c 0
-a: *c
-b: 2
-```
-then
-```bash
-yq 'sort_keys(.)' sample.yml
-```
-will output
-```yaml
-b: 2
-c: &c 0
-a: *c
 ```
 
 ## Sort keys recursively

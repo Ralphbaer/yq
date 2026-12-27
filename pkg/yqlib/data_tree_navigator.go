@@ -3,7 +3,6 @@ package yqlib
 import (
 	"fmt"
 	"log/slog"
-	"sync"
 )
 
 type DataTreeNavigator interface {
@@ -16,7 +15,6 @@ type DataTreeNavigator interface {
 }
 
 type dataTreeNavigator struct {
-	sortKeyOrderWarning sync.Once
 }
 
 func NewDataTreeNavigator() DataTreeNavigator {
