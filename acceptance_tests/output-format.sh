@@ -62,7 +62,7 @@ EOL
   actual=$(./yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json -I0 'explode(..) | sort_keys(.recv) | .recv' test.yml)
   assertEquals '{"a":{"real":"inherited"},"z":{"real":"inherited"}}' "$actual"
 
-  actual=$(./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.recv' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors 'sort_keys(..)')
+  actual=$(./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.recv' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec 'sort_keys(..)')
   assertEquals '{"a":{"real":"inherited"},"z":{"real":"inherited"}}' "$actual"
 }
 
@@ -73,7 +73,7 @@ config: {z: 1, *k : keep, a: 2}
 EOL
 
   local actual
-  actual=$(./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors 'sort_keys(..)')
+  actual=$(./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec 'sort_keys(..)')
   assertEquals '{"config":{"<<":"keep","a":2,"z":1},"hint":"<<"}' "$actual"
 }
 
@@ -86,7 +86,7 @@ shared: *s
 EOL
 
   local actual
-  actual=$(YQ_YAML_FIX_MERGE_ANCHOR_TO_SPEC=true ./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors 'sort_keys(..)')
+  actual=$(YQ_YAML_FIX_MERGE_ANCHOR_TO_SPEC=true ./yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' test.yml | ./yq -p=json -o=json -I0 --yaml-fix-merge-anchor-to-spec 'sort_keys(..)')
   assertEquals '{"base":{"field":"inherited"},"recv":{"field":"inherited"},"shared":{"field":"inherited"},"word":"inherited"}' "$actual"
 }
 

@@ -32,7 +32,7 @@ yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json 'ex
 For a shared source with string values and distinct JSON member names, convert first to keep the fields from legacy expansion. The second pass uses spec mode so a literal JSON key named `<<` remains an ordinary field. The yq JSON reader uses floating-point numbers. Use a JSON reader that preserves numeric literals for large integers or long decimals.
 
 ```bash
-yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' sample.yml | yq -p=json -o=json --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors 'sort_keys(..)'
+yq --yaml-fix-merge-anchor-to-spec=false -o=json '.' sample.yml | yq -p=json -o=json --yaml-fix-merge-anchor-to-spec 'sort_keys(..)'
 ```
 
 Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can enable the process-wide `yqlib.SortKeysPreserveAnchors` setting before starting evaluations. The option can also change key order when converting anchored YAML to JSON.
