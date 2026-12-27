@@ -311,7 +311,8 @@ type mapTraversal struct {
 	prefs     traversePreferences
 	splat     bool
 
-	pendingKeySorts *sortMapBatch
+	pendingKeySorts  *sortMapBatch
+	literalMergeRead bool
 
 	// the merged maps and sequences visited so far in this direction
 	visited        map[*CandidateNode]bool
@@ -323,8 +324,14 @@ type mapTraversal struct {
 
 func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wantedKey string, prefs traversePreferences, splat bool, pending *sortMapBatch) {
 	traversal := mapTraversal{wantedKey: wantedKey, prefs: prefs, splat: splat, matches: newMatches}
-	if pending != nil && (splat || (!prefs.ExactKeyMatch && strings.ContainsAny(wantedKey, "*?"))) {
-		traversal.pendingKeySorts = pending
+	if pending != nil {
+		if splat || (!prefs.ExactKeyMatch && strings.ContainsAny(wantedKey, "*?")) {
+			traversal.pendingKeySorts = pending
+		} else if pending.cache.fixMergeAnchorToSpec && !prefs.DontFollowAlias && !ConfiguredYamlPreferences.FixMergeAnchorToSpec {
+			// A Go caller can select spec ordering for sorting while lookups still use legacy precedence.
+			traversal.pendingKeySorts = pending
+			traversal.literalMergeRead = true
+		}
 	}
 	traversal.visitMap(node)
 
@@ -336,9 +343,21 @@ func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wante
 	}
 }
 
+func (t *mapTraversal) readsKeyOrder(node *CandidateNode) bool {
+	if !t.literalMergeRead {
+		return true
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.Tag == "!!merge" && key.Value != t.wantedKey {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *mapTraversal) visitMap(node *CandidateNode) {
-	// A wildcard or splat can observe a pending sort through a merge source.
-	if t.pendingKeySorts != nil && t.pendingKeySorts.mayReorder(node) {
+	if t.pendingKeySorts != nil && t.pendingKeySorts.mayReorder(node) && t.readsKeyOrder(node) {
 		t.pendingKeySorts.flushForRead()
 	}
 	// value.Content is a concatenated array of key, value,

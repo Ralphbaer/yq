@@ -405,10 +405,37 @@ func TestSortKeysEvaluatorPreferences(t *testing.T) {
 	}
 }
 
+func TestSortKeysBeforeLiteralMergeLookup(t *testing.T) {
+	const source = "base: &b {x: merged}\nleft: {x: explicit, <<: *b, z: 1}\nright: {z: 1, a: 2}"
+	const expr = `(.left, .right) | sort_keys(select(key == "left" or parent.left.x == "explicit")) | select(key == "right") | keys | join(",")`
+	original := ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = original })
+	for _, traversalSpec := range []bool{false, true} {
+		ConfiguredYamlPreferences.FixMergeAnchorToSpec = traversalSpec
+		for _, sortSpec := range []bool{false, true} {
+			yaml := NewDefaultYamlPreferences()
+			yaml.FixMergeAnchorToSpec = sortSpec
+			evaluator := yaml.WithAnchorPreservingKeySort().NewStringEvaluator()
+			result, err := evaluator.Evaluate(expr, source, NewYamlEncoder(yaml), NewYamlDecoder(yaml))
+			want := "z,a"
+			if traversalSpec || sortSpec {
+				want = "a,z"
+			}
+			if err != nil || strings.TrimSpace(result) != want {
+				t.Fatalf("traversal spec %v, sort spec %v: got %q, %v; want %q", traversalSpec, sortSpec, result, err, want)
+			}
+		}
+	}
+}
+
 func TestSortKeysStreamInFreshProcess(t *testing.T) {
 	const child = "YQ_TEST_SORT_STREAM"
 	if os.Getenv(child) != "1" {
-		command := exec.Command(os.Args[0], "-test.run=^TestSortKeysStreamInFreshProcess$")
+		testBinary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(testBinary, "-test.run=^TestSortKeysStreamInFreshProcess$")
 		command.Env = append(os.Environ(), child+"=1")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("fresh Go process: %v\n%s", err, output)

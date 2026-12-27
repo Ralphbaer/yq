@@ -26,11 +26,11 @@ func NewStreamEvaluator() StreamEvaluator {
 }
 
 func (p EvaluationPreferences) NewStreamEvaluator() StreamEvaluator {
-	InitExpressionParser()
 	return &streamEvaluator{treeNavigator: p.NewDataTreeNavigator()}
 }
 
 func (s *streamEvaluator) EvaluateNew(expression string, printer Printer) error {
+	InitExpressionParser()
 	node, err := ExpressionParser.ParseExpression(expression)
 	if err != nil {
 		return err
@@ -48,6 +48,7 @@ func (s *streamEvaluator) EvaluateNew(expression string, printer Printer) error 
 
 func (s *streamEvaluator) EvaluateFiles(expression string, filenames []string, printer Printer, decoder Decoder) error {
 	var totalProcessDocs uint
+	InitExpressionParser()
 	node, err := ExpressionParser.ParseExpression(expression)
 	if err != nil {
 		return err
