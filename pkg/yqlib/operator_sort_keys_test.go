@@ -2,6 +2,7 @@ package yqlib
 
 import (
 	"bytes"
+	"container/list"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -218,6 +219,44 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 	}
 }
 
+func TestSortKeysRoundTripWithConfiguredDecoder(t *testing.T) {
+	enableAnchorKeySort(t)
+	evaluator := NewStringEvaluator()
+	encoder := NewYamlEncoder(ConfiguredYamlPreferences)
+	sorted, err := evaluator.Evaluate("sortKeys(.)", "c: &c 0\na: *c\nb: 2", encoder, testingDecoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := evaluator.Evaluate(".a | explode(.)", sorted, encoder, testingDecoder)
+	if err != nil || strings.TrimSpace(got) != "0" {
+		t.Fatalf("reader resolved the alias to %q, want 0, error %v", got, err)
+	}
+}
+
+func TestSortKeysBatchKeepsDistinctMaps(t *testing.T) {
+	first, second := &CandidateNode{Kind: MappingNode}, &CandidateNode{Kind: MappingNode}
+	scalar := createStringScalarNode("unused")
+	var input list.List
+	var batch sortMapBatch
+	input.PushBack(scalar)
+	batch.add(&input)
+	if len(batch.maps) != 0 || batch.selected != nil {
+		t.Fatal("scalar results created a pending sort")
+	}
+	input.PushBack(first)
+	input.PushBack(first)
+	input.PushBack(second)
+	batch.add(&input)
+	batch.add(&input)
+	if len(batch.maps) != 2 || batch.maps[0] != first || batch.maps[1] != second {
+		t.Fatalf("expected both maps once in encounter order, got %v", batch.maps)
+	}
+	batch.flush()
+	if len(batch.maps) != 0 || batch.selected != nil {
+		t.Fatal("finished batch retained maps")
+	}
+}
+
 func TestSortKeysModes(t *testing.T) {
 	original := SortKeysPreserveAnchors
 	t.Cleanup(func() { SortKeysPreserveAnchors = original })
@@ -316,11 +355,13 @@ func TestSortKeysBeforeAndAfterArrayPadding(t *testing.T) {
 		{"(.one, .two)", "<<,b,z,a"},
 		{"(.two, .one)", "z,<<,b,a"},
 	} {
-		// Looking up index 2 through the alias pads the other map's empty merge source.
-		expr := tc.inputs + ` | sort_keys(.y["2"]) | select(key == "one") | .y["2"] | keys | join(",")`
-		got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
-		if err != nil || strings.TrimSpace(got) != tc.want {
-			t.Fatalf("%s: got %q, want %q, error %v", tc.inputs, got, tc.want, err)
+		// Index 2 reached through the alias can pad the other map's merge source.
+		for _, path := range []string{`.y["2"]`, `select(has("y")) | .y["2"]`, `.y | select(true) | .["2"]`} {
+			expr := tc.inputs + " | sort_keys(" + path + `) | select(key == "one") | .y["2"] | keys | join(",")`
+			got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+			if err != nil || strings.TrimSpace(got) != tc.want {
+				t.Fatalf("%s: got %q, want %q, error %v", expr, got, tc.want, err)
+			}
 		}
 	}
 }
@@ -498,12 +539,52 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 				withNull := strings.Replace(input, "{}", "{y: null}", 1)
 				benchmarkRecursiveKeySort(b, withNull, `.. | select(kind == "map") | sort_keys(.y["y"]) | keys`)
 			})
+			b.Run("filtered-bracket", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(has("y")) | .["y"]) | keys`)
+			})
 			b.Run("predicate", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(kind != "seq" and has("z"))) | keys`)
 			})
 			b.Run("filtered", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(kind == "map")) | keys`)
 			})
+		})
+	}
+}
+
+func BenchmarkSortKeysLongSelectors(b *testing.B) {
+	enableAnchorKeySort(b)
+	docs, err := ReadDocuments(strings.NewReader("{}\n---\n{}"), NewYamlDecoder(ConfiguredYamlPreferences))
+	if err != nil {
+		b.Fatal(err)
+	}
+	nav := NewDataTreeNavigator()
+	for _, depth := range []int{32, 128, 512} {
+		for _, tc := range []struct{ name, path string }{
+			{"piped", strings.Repeat(".x | ", depth)},
+			{"dotted", strings.Repeat(".x", depth) + " | "},
+		} {
+			expr, err := getExpressionParser().ParseExpression("sort_keys(" + tc.path + `select(has("x")))`)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Run(tc.name+"/"+strconv.Itoa(depth), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := nav.GetMatchingNodes(Context{MatchingNodes: docs}, expr); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func BenchmarkSortKeysScalarResults(b *testing.B) {
+	for _, count := range []int{256, 16384} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			source := "[" + strings.Repeat("1, ", count) + "]"
+			benchmarkRecursiveKeySort(b, source, ".[] | sort_keys(kind) | select(false)")
 		})
 	}
 }
