@@ -18,7 +18,7 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	selection := context
 	canGroup := context.MatchingNodes.Len() > 1 && canBatchKeySort(selector)
 	if canGroup {
-		selection.flushPendingKeySort = batch.flush
+		selection.pendingKeySorts = &batch
 	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
@@ -92,19 +92,21 @@ type sortMapBatch struct {
 	selected map[*CandidateNode]sortKeyOrder
 }
 
+func (b *sortMapBatch) contains(node *CandidateNode) bool {
+	if len(b.maps) > 0 && b.maps[0] == node {
+		return true
+	}
+	_, seen := b.selected[node]
+	return seen
+}
+
 func (b *sortMapBatch) add(matches *list.List) {
 	for el := matches.Front(); el != nil; el = el.Next() {
 		node := el.Value.(*CandidateNode)
-		if node.Kind != MappingNode {
+		if node.Kind != MappingNode || b.contains(node) {
 			continue
 		}
 		if len(b.maps) != 0 {
-			if node == b.maps[0] {
-				continue
-			}
-			if _, seen := b.selected[node]; seen {
-				continue
-			}
 			if b.selected == nil {
 				b.selected = make(map[*CandidateNode]sortKeyOrder)
 			}
@@ -219,6 +221,13 @@ type sortKeyBinding struct {
 	node  *CandidateNode
 }
 
+func sortAnchorName(node *CandidateNode) string {
+	if node.Kind == AliasNode {
+		return node.Value
+	}
+	return node.Anchor
+}
+
 type keyAnchorEvent struct {
 	node   *CandidateNode
 	source sortKeyBinding
@@ -276,10 +285,7 @@ func (c *sortKeyCache) ensurePositions() {
 	}
 	for pos := c.indexedTokens; pos < len(c.tokens); pos++ {
 		node := c.tokens[pos]
-		name := node.Anchor
-		if node.Kind == AliasNode {
-			name = node.Value
-		}
+		name := sortAnchorName(node)
 		positions := c.names[name]
 		if positions == nil {
 			positions = &sortKeyPositions{}
@@ -409,11 +415,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 			for _, child := range [2]*CandidateNode{entries[i].key, entries[i].value} {
 				s := c.spans[child]
 				for _, token := range c.tokens[s.start:s.end] {
-					if token.Kind == AliasNode {
-						namesInOtherEntries[token.Value] = true
-					} else {
-						namesInOtherEntries[token.Anchor] = true
-					}
+					namesInOtherEntries[sortAnchorName(token)] = true
 				}
 			}
 		}
@@ -485,10 +487,7 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 		e.after(keys[e.key.Value])
 		keys[e.key.Value] = e
 		for _, event := range e.events {
-			name := event.node.Anchor
-			if event.node.Kind == AliasNode {
-				name = event.node.Value
-			}
+			name := sortAnchorName(event.node)
 			l := names[name]
 			if l == nil {
 				l = &lifetime{}

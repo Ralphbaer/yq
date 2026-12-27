@@ -159,8 +159,8 @@ func traverseArrayIndices(context Context, matchingNode *CandidateNode, indicesT
 	if matchingNode.Tag == "!!null" {
 		log.Debugf("OperatorArrayTraverse got a null - turning it into an empty array")
 		// auto vivification
-		if context.flushPendingKeySort != nil {
-			context.flushPendingKeySort()
+		if context.pendingKeySorts != nil {
+			context.pendingKeySorts.flush()
 		}
 		matchingNode.Tag = ""
 		matchingNode.Kind = SequenceNode
@@ -226,8 +226,8 @@ func traverseArrayWithIndices(context Context, node *CandidateNode, indices []*C
 		if err := checkArrayPadding(context, index, contentLength); err != nil {
 			return nil, err
 		}
-		if contentLength <= index && context.flushPendingKeySort != nil {
-			context.flushPendingKeySort()
+		if contentLength <= index && context.pendingKeySorts != nil {
+			context.pendingKeySorts.flush()
 		}
 		for contentLength <= index {
 			if contentLength == 0 {
@@ -262,11 +262,8 @@ func keyMatches(key *CandidateNode, wantedKey string, exactKeyMatch bool) bool {
 }
 
 func traverseMap(context Context, matchingNode *CandidateNode, keyNode *CandidateNode, prefs traversePreferences, splat bool) (*list.List, error) {
-	if context.flushPendingKeySort != nil && (splat || (!prefs.ExactKeyMatch && strings.ContainsAny(keyNode.Value, "*?"))) {
-		context.flushPendingKeySort()
-	}
 	var newMatches = orderedmap.NewOrderedMap()
-	doTraverseMap(newMatches, matchingNode, keyNode.Value, prefs, splat)
+	doTraverseMap(newMatches, matchingNode, keyNode.Value, prefs, splat, context.pendingKeySorts)
 
 	if !splat && !prefs.DontAutoCreate && !context.DontAutoCreate && newMatches.Len() == 0 {
 		log.Debugf("no matches, creating one for %v", NodeToString(keyNode))
@@ -314,6 +311,8 @@ type mapTraversal struct {
 	prefs     traversePreferences
 	splat     bool
 
+	pendingKeySorts *sortMapBatch
+
 	// the merged maps and sequences visited so far in this direction
 	visited        map[*CandidateNode]bool
 	reachedAgain   bool
@@ -322,8 +321,11 @@ type mapTraversal struct {
 	settledMatches map[string]bool
 }
 
-func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wantedKey string, prefs traversePreferences, splat bool) {
+func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wantedKey string, prefs traversePreferences, splat bool, pending *sortMapBatch) {
 	traversal := mapTraversal{wantedKey: wantedKey, prefs: prefs, splat: splat, matches: newMatches}
+	if pending != nil && (splat || (!prefs.ExactKeyMatch && strings.ContainsAny(wantedKey, "*?"))) {
+		traversal.pendingKeySorts = pending
+	}
 	traversal.visitMap(node)
 
 	if traversal.reachedAgain && newMatches.Len() > 0 {
@@ -335,6 +337,10 @@ func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wante
 }
 
 func (t *mapTraversal) visitMap(node *CandidateNode) {
+	// A wildcard or splat can observe a pending sort through a merge source.
+	if t.pendingKeySorts != nil && t.pendingKeySorts.contains(node) {
+		t.pendingKeySorts.flush()
+	}
 	// value.Content is a concatenated array of key, value,
 	// so keys are in the even indices, values in odd.
 	entries := len(node.Content) / 2

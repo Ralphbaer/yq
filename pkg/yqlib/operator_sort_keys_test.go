@@ -399,12 +399,14 @@ func TestSortKeysBeforeComparisonCopiesAKey(t *testing.T) {
 
 func TestSortKeysBeforeMapIteration(t *testing.T) {
 	enableAnchorKeySort(t)
-	const input = "left: &shared {z: &x first, a: *x, b: 2}\nright: {order: *shared, b: true, a: true}"
-	for _, lookup := range []string{`.order[]`, `.order["*"]`} {
-		expr := `(.left, .right) | sort_keys(select(has("z") or has(` + lookup + ` | key))) | select(key == "right") | keys | join(",")`
-		got, err := evaluateSortExpression(expr, input)
-		if err != nil || strings.TrimSpace(got) != "a,b,order" {
-			t.Fatalf("%s: got %q, want a,b,order, error %v", lookup, got, err)
+	for _, receiver := range []string{"*shared", "{<<: *shared}"} {
+		input := "left: &shared {z: &x first, a: *x, b: 2}\nright: {order: " + receiver + ", b: true, a: true}"
+		for _, lookup := range []string{`.order[]`, `.order["*"]`} {
+			expr := `(.left, .right) | sort_keys(select(has("z") or has(` + lookup + ` | key))) | select(key == "right") | keys | join(",")`
+			got, err := evaluateSortExpression(expr, input)
+			if err != nil || strings.TrimSpace(got) != "a,b,order" {
+				t.Fatalf("%s on %s: got %q, want a,b,order, error %v", lookup, receiver, got, err)
+			}
 		}
 	}
 }
@@ -599,6 +601,10 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 			b.Run("mixed-path-null-leaf", func(b *testing.B) {
 				withNull := strings.Replace(input, "{}", "{y: null}", 1)
 				benchmarkRecursiveKeySort(b, withNull, `.. | select(kind == "map") | sort_keys(.y["y"]) | keys`)
+			})
+			b.Run("disjoint-map-iteration", func(b *testing.B) {
+				withFlags := strings.ReplaceAll(input, ", y: ", ", flags: {z: true, a: true}, y: ")
+				benchmarkRecursiveKeySort(b, withFlags, `.. | select(has("flags")) | sort_keys(select(.flags[])) | select(false)`)
 			})
 		})
 	}
