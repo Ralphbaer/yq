@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"weak"
 )
 
 type Kind uint32
@@ -124,7 +125,9 @@ type CandidateNode struct {
 	LeadingContent string
 
 	document uint // the document index of this node
-	filename string
+	filename *string
+	// Copies of a YAML declaration keep its identity without retaining the source document.
+	copiedAnchor weak.Pointer[CandidateNode]
 
 	Line   int
 	Column int
@@ -139,6 +142,23 @@ type CandidateNode struct {
 	EncodeHint EncodeHint
 	// RawExpression is set by decoders for scalars read from source expressions.
 	RawExpression *RawExpression
+}
+
+func (n *CandidateNode) anchorOrigin() weak.Pointer[CandidateNode] {
+	if n.Anchor == "" || n.Kind == AliasNode {
+		return weak.Pointer[CandidateNode]{}
+	}
+	if n.copiedAnchor != (weak.Pointer[CandidateNode]{}) {
+		return n.copiedAnchor
+	}
+	return weak.Make(n)
+}
+
+func (n *CandidateNode) setAnchor(name string) {
+	if n.Anchor != name {
+		n.copiedAnchor = weak.Pointer[CandidateNode]{}
+		n.Anchor = name
+	}
 }
 
 func (n *CandidateNode) CreateChild() *CandidateNode {
@@ -160,14 +180,17 @@ func (n *CandidateNode) GetDocument() uint {
 }
 
 func (n *CandidateNode) SetFilename(name string) {
-	n.filename = name
+	n.filename = &name
 }
 
 func (n *CandidateNode) GetFilename() string {
 	if n.Parent != nil {
 		return n.Parent.GetFilename()
 	}
-	return n.filename
+	if n.filename == nil {
+		return ""
+	}
+	return *n.filename
 }
 
 func (n *CandidateNode) SetFileIndex(idx int) {
@@ -448,9 +471,10 @@ func (n *CandidateNode) doCopy(cloneContent bool, cloneKey bool) *CandidateNode 
 
 		LeadingContent: n.LeadingContent,
 
-		document:  n.document,
-		filename:  n.filename,
-		fileIndex: n.fileIndex,
+		document:     n.document,
+		filename:     n.filename,
+		copiedAnchor: n.anchorOrigin(),
+		fileIndex:    n.fileIndex,
 
 		Line:   n.Line,
 		Column: n.Column,
@@ -519,6 +543,7 @@ func (n *CandidateNode) UpdateAttributesFrom(other *CandidateNode, prefs assignP
 
 	if !prefs.DontOverWriteAnchor {
 		n.Anchor = other.Anchor
+		n.copiedAnchor = other.anchorOrigin()
 	}
 
 	// Preserve EncodeHint for format-specific encoding hints

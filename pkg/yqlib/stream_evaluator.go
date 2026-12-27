@@ -88,7 +88,7 @@ func (s *streamEvaluator) Evaluate(filename string, reader io.Reader, node *Expr
 			return currentIndex, fmt.Errorf("bad file '%v': %w", filename, errorReading)
 		}
 		candidateNode.document = currentIndex
-		candidateNode.filename = filename
+		candidateNode.filename = &filename
 		candidateNode.fileIndex = s.fileIndex
 
 		inputList := list.New()

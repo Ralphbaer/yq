@@ -241,7 +241,7 @@ func assignAnchorOperator(d *dataTreeNavigator, context Context, expressionNode 
 			}
 		}
 
-		candidate.Anchor = anchorName
+		candidate.setAnchor(anchorName)
 	}
 	return context, nil
 }
@@ -396,7 +396,7 @@ func reconstructAliasedMap(node *CandidateNode, context Context) error {
 
 func explodeNode(node *CandidateNode, context Context) error {
 	log.Debugf("explodeNode -  %v", NodeToString(node))
-	node.Anchor = ""
+	node.setAnchor("")
 	switch node.Kind {
 	case SequenceNode:
 		for index, contentNode := range node.Content {

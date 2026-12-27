@@ -152,7 +152,7 @@ Some content
 	}
 
 	firstDoc := docs.Front().Value.(*CandidateNode)
-	test.AssertResult(t, originalFilename, firstDoc.filename)
+	test.AssertResult(t, originalFilename, firstDoc.GetFilename())
 
 	tryRemoveTempFile(file)
 	fmHandler.CleanUp()

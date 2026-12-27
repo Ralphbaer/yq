@@ -79,7 +79,7 @@ func readDocuments(reader io.Reader, filename string, fileIndex int, decoder Dec
 			return nil, fmt.Errorf("bad file '%v': %w", filename, errorReading)
 		}
 		candidateNode.document = currentIndex
-		candidateNode.filename = filename
+		candidateNode.filename = &filename
 		candidateNode.fileIndex = fileIndex
 		candidateNode.EvaluateTogether = true
 

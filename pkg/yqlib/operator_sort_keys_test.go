@@ -1,6 +1,9 @@
 package yqlib
 
 import (
+	"bufio"
+	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +35,12 @@ var sortKeysOperatorScenarios = []expressionScenario{
 		},
 	},
 	{
+		description: "Sort keys with an anchor",
+		document:    "c: &c 0\na: *c\nb: 2",
+		expression:  `sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::c: &c 0\na: *c\nb: 2\n"},
+	},
+	{
 		description:    "Sort keys recursively",
 		subdescription: "Note the array elements are left unsorted, but maps inside arrays are sorted",
 		document:       `{bParent: {c: dog, array: [3,1,2]}, aParent: {z: donkey, x: [{c: yum, b: delish}, {b: ew, a: apple}]}}`,
@@ -40,6 +49,257 @@ var sortKeysOperatorScenarios = []expressionScenario{
 			"D0, P[], (!!map)::{aParent: {x: [{b: delish, c: yum}, {a: apple, b: ew}], z: donkey}, bParent: {array: [3, 1, 2], c: dog}}\n",
 		},
 	},
+	{
+		skipDoc:     true,
+		description: "Nested anchors and merge aliases",
+		document:    `{z: [{a: &base {z: 9, a: 1}}], y: &derived {<<: *base}, a: {<<: *derived}, b: 2}`,
+		expression:  `sortKeys(..)`,
+		expected:    []string{"D0, P[], (!!map)::{z: [{a: &base {a: 1, z: 9}}], y: &derived {<<: *base}, a: {<<: *derived}, b: 2}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Aliases on either side of an anchor redefinition",
+		document:    `{outside: &x one, map: {z: *x, y: &x two, c: *x, a: *x}, after: *x}`,
+		expression:  `sort_keys(.map) | to_yaml | from_yaml | explode(.)`,
+		expected:    []string{"D0, P[], (!!map)::{outside: one, map: {z: one, y: two, a: two, c: two}, after: two}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Each alias can bring its own independent anchor forward",
+		document:    "{y: &y 2, b: *y, z: &z 1, a: *z}",
+		expression:  "sort_keys(.)",
+		expected:    []string{"D0, P[], (!!map)::{z: &z 1, a: *z, y: &y 2, b: *y}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Anchor on a mapping key",
+		document:    `{&k z: three, a: *k}`,
+		expression:  `sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{&k z: three, a: *k}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Alphabetical order where aliases already follow their anchors",
+		document:    `{z: &unused 1, a: &used 4, c: *used, b: &alsoUnused 2}`,
+		expression:  `sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{a: &used 4, b: &alsoUnused 2, c: *used, z: &unused 1}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Alias key and literal key with the same spelling",
+		document:    `{z: &k actual, *k : &aliased one, k: &literal two, a: [*aliased, *literal]}`,
+		expression:  `sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{z: &k actual, *k: &aliased one, k: &literal two, a: [*aliased, *literal]}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Last definition remains visible outside the sorted map",
+		document:    `{map: {z: &x first, a: &x last}, after: *x}`,
+		expression:  `sort_keys(.map) | to_yaml | from_yaml | .after | explode(.)`,
+		expected:    []string{"D0, P[after], (!!str)::last\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "The selected mapping's own anchor precedes its entries",
+		document:    "map: &x {z: *x, c: &x inner, b: 2, a: *x}",
+		expression:  "sort_keys(.map)",
+		expected:    []string{"D0, P[], (!!map)::map: &x {z: *x, c: &x inner, a: *x, b: 2}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Self-referential collection",
+		document:    `{z: &self [*self], a: *self}`,
+		expression:  `sort_keys(..)`,
+		expected:    []string{"D0, P[], (!!map)::{z: &self [*self], a: *self}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An assigned alias replaces the anchor on its old value",
+		document:    `{a: &src 1, z: &q 2, b: &q 3, c: *src}`,
+		expression:  `(.b alias = "src") | sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{a: &src 1, b: *src, c: *src, z: &q 2}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A merge can replace an earlier entry with an alias to a later one",
+		document:    `{z: before}`,
+		document2:   `{a: &anchor real, z: *anchor}`,
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | .z | explode(.)`,
+		expected:    []string{"D0, P[z], (!!str)::real\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Merged aliases retain their source when inputs reuse an anchor name",
+		document:    `{a: &x first, z: placeholder}`,
+		document2:   `{b: &x second, z: *x}`,
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(..) | to_yaml | from_yaml | .z | explode(.)`,
+		expected:    []string{"D0, P[z], (!!str)::second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A newly assigned alias can precede its definition",
+		document:    `{a: placeholder, z: &x real}`,
+		expression:  `(.a alias = "x") | sort_keys(.) | to_yaml | from_yaml | .a | explode(.)`,
+		expected:    []string{"D0, P[a], (!!str)::real\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An explicit value still overrides a merge key after sorting",
+		document:    `{z: &x {v: base}, <<: *x, v: &v explicit, "!use": *v}`,
+		expression:  `sort_keys(.) | to_yaml | from_yaml | .v`,
+		expected:    []string{"D0, P[v], (!!str)::explicit\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Alphabetical order restores groups of bindings after a reversal",
+		document:    `{a: {d: &x first}, b: {ref: *x, d: &x second}, c: *x}`,
+		expression:  `to_entries | reverse | from_entries | sort_keys(.) | to_yaml | from_yaml | explode(.)`,
+		expected:    []string{"D0, P[], (!!map)::a: {d: first}\nb: {ref: first, d: second}\nc: second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Keys of different types with equal string values keep their own values",
+		expression:  `"{z: late, 1: int, '1': string}" | from_yaml | sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{1: int, '1': string, z: late}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Self-contained bindings with the same name can change places",
+		document:    "{z: [&x first, *x], a: [&x second, *x], zz: &x last}",
+		expression:  "sort_keys(.)",
+		expected:    []string{"D0, P[], (!!map)::{a: [&x second, *x], z: [&x first, *x], zz: &x last}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A redefinition after the selected map hides its last definition",
+		document:    "{map: {z: [&x first, *x], a: [&x second, *x]}, zz: &x last, after: *x}",
+		expression:  "sort_keys(.map)",
+		expected:    []string{"D0, P[], (!!map)::{map: {a: [&x second, *x], z: [&x first, *x]}, zz: &x last, after: *x}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Merged entries with references between nested values",
+		document:    "{z: {}, y: {}, a: placeholder}",
+		document2:   "{z: {d: &x first}, y: {ref: *x, d: &x second}, a: *x}",
+		expression:  ". as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | [.a, .y.ref] | explode(.)",
+		expected:    []string{"D0, P[], (!!seq)::- second\n- first\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A copied anchor can acquire a different value",
+		document:    "{src: &x 1, use: *x}",
+		expression:  "{\"a\": .src, \"z\": (.src * 2), \"b\": .use} | sort_keys(.) | to_yaml | from_yaml | .b | explode(.)",
+		expected:    []string{"D0, P[b], (!!int)::1\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Equal-valued anchors from different files remain distinct",
+		document:    "{z: &x same, a: *x}",
+		document2:   "{y: &x same, d: *x}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | .z = "updated" | [.a, .d] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- updated\n- same\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An anchor is visible before its children",
+		document:    "{a: &x {d: &x inner}, z: *x}",
+		expression:  "sort_keys(.) | to_yaml | from_yaml | .z | explode(.)",
+		expected:    []string{"D0, P[z], (!!str)::inner\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A merged result retains a copy of the anchor from an earlier document",
+		document:    "{z: &x first, a: *x}\n---\n{b: other}",
+		expression:  "select(di == 1) * select(di == 0) | sort_keys(.) | to_yaml | from_yaml | .a | explode(.)",
+		expected:    []string{"D0, P[a], (!!str)::first\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Two copies of the same definition keep their own following aliases",
+		document:    "{src: &x same, use: *x}",
+		expression:  `{"a": .src, "b": .use, "y": .src, "z": .use} | sort_keys(.) | to_yaml | from_yaml | .a = "updated" | [.b, .z] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- updated\n- same\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Reordering one of two copied maps preserves which copy an alias uses",
+		document:    "{src: &x {z: 2, a: 1}, use: *x}",
+		expression:  `{"z": .src, "m": .use, "a": .src} | sort_keys(.z) | sort_keys(.) | to_yaml | from_yaml | .z.a = 8 | .m.a`,
+		expected:    []string{"D0, P[z a], (!!int)::8\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An overlapping merge retains two equal definitions and refers to the second",
+		document:    "a: &x same\nz: placeholder",
+		document2:   "b: &x same\nz: *x",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | .a = "first" | .b = "second" | .z | explode(.)`,
+		expected:    []string{"D0, P[z], (!!str)::second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An outer anchor does not replace a retained definition from the other file",
+		document:    "outside: &x first\nmap: {z: placeholder}",
+		document2:   "map: {a: &x second, z: *x}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.map) | to_yaml | from_yaml | .map.z | explode(.)`,
+		expected:    []string{"D0, P[map z], (!!str)::second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Only the merged document is emitted",
+		document:    "{a: &x first, z: *x}\n---\n{z: placeholder}",
+		expression:  "select(di == 1) * select(di == 0) | sort_keys(.) | to_yaml | from_yaml | .z | explode(.)",
+		expected:    []string{"D0, P[z], (!!str)::first\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A detached selection preserves aliases to an outer definition",
+		document:    "outside: &x same\nmap: {z: *x, a: &x same, c: *x}",
+		expression:  `.map |= (. * {} | sort_keys(.)) | to_yaml | from_yaml | .outside = "outside" | .map.a = "inside" | [.map.z, .map.c] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- outside\n- inside\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Reversed placeholders retain both equal definitions after merging",
+		document:    "{d: placeholder, c: placeholder, b: placeholder, a: placeholder}",
+		document2:   "{a: &x same, b: *x, c: &x same, d: *x}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | .a = "changed" | [.b, .d] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- changed\n- same\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Changing a definition's integer spelling preserves the binding",
+		document:    "{z: &x 1, m: *x, a: &x 1, p: *x}",
+		expression:  `. * {} | .z = 0x1 | sort_keys(.) | to_yaml | from_yaml | .z = 8 | [.m, .p] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- 8\n- 1\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Equal integer spellings in separate copies of one declaration",
+		document:    "{src: &x 1, use: *x}",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = 0x1 | sort_keys(.) | to_yaml | from_yaml | .z = 8 | .m | explode(.)`,
+		expected:    []string{"D0, P[m], (!!int)::8\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Repeated sorting of a copied anchored map",
+		document:    "{a: &x {z: 2, b: 1}, y: *x}",
+		expression:  ". * {} | sort_keys(..) | sort_keys(..) | to_yaml | from_yaml | .y | explode(.)",
+		expected:    []string{"D0, P[y], (!!map)::{b: 1, z: 2}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Sorting a merge still lets JSON read an alias from its source",
+		document:    "[{a: &x first, use: [*x]}, {a: replacement}]",
+		expression:  ".[0] * .[1] | sort_keys(.) | .use[0] | explode(.)",
+		expected:    []string{"D0, P[0 use 0], (!!str)::first\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Copies of a self-contained anchored map still bind independently",
+		document:    "{d: &x origin, u: *x}",
+		expression:  `{"a": ., "b": .} | sort_keys(..) | to_yaml | from_yaml | .a.d = "updated" | [.a.u, .b.u] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- updated\n- origin\n"},
+	},
 }
 
 func TestSortKeysOperatorScenarios(t *testing.T) {
@@ -47,4 +307,108 @@ func TestSortKeysOperatorScenarios(t *testing.T) {
 		testScenario(t, &tt)
 	}
 	documentOperatorScenarios(t, "sort-keys", sortKeysOperatorScenarios)
+}
+
+func TestSortKeysProgrammaticAnchors(t *testing.T) {
+	root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
+	for _, entry := range []struct{ key, alias string }{{"a", "b"}, {"c", "d"}} {
+		def := createStringScalarNode("same")
+		def.Anchor = "x"
+		root.AddKeyValueChild(createStringScalarNode(entry.key), def)
+		root.AddKeyValueChild(createStringScalarNode(entry.alias), &CandidateNode{Kind: AliasNode, Value: "x", Alias: def})
+	}
+	result, err := NewAllAtOnceEvaluator().EvaluateNodes(`sort_keys(.) | to_yaml | from_yaml | .a = "updated" | [.b, .d] | explode(.)`, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := result.Front().Value.(*CandidateNode).Content
+	if len(values) != 2 || values[0].Value != "updated" || values[1].Value != "same" {
+		t.Fatalf("unexpected bindings after editing the first definition: %v", values)
+	}
+}
+
+func TestSortKeysCopiedAliasSource(t *testing.T) {
+	for _, want := range []string{"first", "second"} {
+		t.Run(want, func(t *testing.T) {
+			first, second := createStringScalarNode("same"), createStringScalarNode("same")
+			first.Anchor, second.Anchor = "x", "x"
+			source := first
+			if want == "second" {
+				source = second
+			}
+			root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
+			root.AddKeyValueChild(createStringScalarNode("a"), first)
+			root.AddKeyValueChild(createStringScalarNode("z"), &CandidateNode{Kind: AliasNode, Value: "x", Alias: source})
+			root.AddKeyValueChild(createStringScalarNode("b"), second)
+			result, err := NewAllAtOnceEvaluator().EvaluateNodes(`sort_keys(.) | to_yaml | from_yaml | .a="first" | .b="second" | .z | explode(.)`, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if actual := result.Front().Value.(*CandidateNode).Value; actual != want {
+				t.Fatalf("copied alias resolves to %q, want %q", actual, want)
+			}
+		})
+	}
+}
+
+func TestSortKeysStreamBindings(t *testing.T) {
+	for _, tt := range []struct {
+		input, expression, selectValue, want string
+	}{
+		{"source: &x first\n---\na: *x\nb: &x second\nc: *x\n", "sort_keys(.)", ".a", "first"},
+		{"tree: {b: {d: &x first}, c: {ref: *x, d: &x second}, a: {d: &x third, ref: *x}}\n---\ntree: {a: 0}\nafter: *x\n",
+			"sort_keys(.tree)", ".after", "third"},
+	} {
+		t.Run(tt.selectValue, func(t *testing.T) {
+			run := func(input, expression string) string {
+				t.Helper()
+				var output bytes.Buffer
+				printer := NewSimpleYamlPrinter(bufio.NewWriter(&output), true, 2, true)
+				node, err := getExpressionParser().ParseExpression(expression)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = NewStreamEvaluator().Evaluate("input.yml", strings.NewReader(input), node, printer, NewYamlDecoder(ConfiguredYamlPreferences))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return output.String()
+			}
+			sorted := run(tt.input, tt.expression)
+			got := run(sorted, "select(document_index == 1) | "+tt.selectValue+" | explode(.)")
+			if strings.TrimSpace(got) != tt.want {
+				t.Fatalf("got %q, want %q after reparsing:\n%s", got, tt.want, sorted)
+			}
+		})
+	}
+}
+
+func TestSortKeysMergedStreamCopy(t *testing.T) {
+	evaluate := func(input, expression string) string {
+		t.Helper()
+		docs, err := readDocuments(strings.NewReader(input), "input.yml", 0, NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		results, err := NewAllAtOnceEvaluator().EvaluateCandidateNodes(expression, docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		printer := NewSimpleYamlPrinter(bufio.NewWriter(&output), true, 2, true)
+		if err := printer.PrintResults(results); err != nil {
+			t.Fatal(err)
+		}
+		return output.String()
+	}
+	input := "a: &x real\nz: *x\n---\nz: placeholder\n"
+	merged := "(select(di == 1) * select(di == 0)) | sort_keys(.)"
+	if got := evaluate(evaluate(input, merged), ".z | explode(.)"); strings.TrimSpace(got) != "real" {
+		t.Fatalf("standalone merge reads %q", got)
+	}
+	combined := evaluate(input, "(select(di == 0)), ("+merged+")")
+	got := evaluate(combined, "(select(di == 0).a = \"edited\") | select(di == 1) | .z | explode(.)")
+	if strings.TrimSpace(got) != "real" {
+		t.Fatalf("editing the source affected the merged copy: %q", got)
+	}
 }

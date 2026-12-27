@@ -62,7 +62,7 @@ func sequenceFor(d *dataTreeNavigator, context Context, matchingNode *CandidateN
 
 			node.document = document
 			node.fileIndex = fileIndex
-			node.filename = filename
+			node.filename = &filename
 
 			return node, nil
 		}, false)
@@ -74,7 +74,7 @@ func sequenceFor(d *dataTreeNavigator, context Context, matchingNode *CandidateN
 	innerList.Style = FlowStyle
 	innerList.document = document
 	innerList.fileIndex = fileIndex
-	innerList.filename = filename
+	innerList.filename = &filename
 	return innerList, nil
 }
 

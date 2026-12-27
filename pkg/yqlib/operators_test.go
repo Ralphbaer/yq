@@ -115,7 +115,6 @@ func testScenario(t *testing.T, s *expressionScenario) {
 	} else {
 		candidateNode := &CandidateNode{
 			document:  0,
-			filename:  "",
 			Tag:       "!!null",
 			Kind:      ScalarNode,
 			fileIndex: 0,
@@ -418,7 +417,6 @@ func documentOutput(t *testing.T, w *bufio.Writer, s expressionScenario, formatt
 	} else {
 		candidateNode := &CandidateNode{
 			document:  0,
-			filename:  "",
 			Tag:       "!!null",
 			Kind:      ScalarNode,
 			fileIndex: 0,
