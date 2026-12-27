@@ -38,6 +38,7 @@ func (r *runeValue) Type() string {
 }
 
 func New() *cobra.Command {
+	sortKeysPreserveAnchors := yqlib.SortKeysPreserveAnchors
 	var rootCmd = &cobra.Command{
 		Use:   "yq",
 		Short: "yq is a lightweight and portable command-line data file processor.",
@@ -69,6 +70,9 @@ yq -P -oy sample.json
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if err := applyEnvFlags(cmd); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("yaml-sort-keys-preserve-anchors") {
+				yqlib.SortKeysPreserveAnchors = sortKeysPreserveAnchors
 			}
 			if cmd.Flags().Changed("max-alias-expansion-nodes") {
 				yqlib.ConfiguredSecurityPreferences.MaxAliasExpansionNodesSet = true
@@ -230,7 +234,7 @@ yq -P -oy sample.json
 	}
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.LeadingContentPreProcessing, "header-preprocess", "", true, "Slurp any header comments and separators before processing expression.")
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", false, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
-	rootCmd.PersistentFlags().BoolVar(&yqlib.SortKeysPreserveAnchors, "yaml-sort-keys-preserve-anchors", yqlib.SortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
+	rootCmd.PersistentFlags().BoolVar(&sortKeysPreserveAnchors, "yaml-sort-keys-preserve-anchors", sortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.CompactSequenceIndent, "yaml-compact-seq-indent", "c", false, "Use compact sequence indentation where '- ' is considered part of the indentation.")
 
 	rootCmd.PersistentFlags().StringVarP(&splitFileExp, "split-exp", "s", "", "print each result (or doc) into a file named (exp). [exp] argument must return a string. You can use $index in the expression as the result counter. The necessary directories will be created. Paths must stay within the current directory unless --security-allow-write-any-path is set.")

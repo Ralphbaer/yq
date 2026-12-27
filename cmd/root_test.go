@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"container/list"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,28 @@ func TestNewPreservesConfiguredSortKeys(t *testing.T) {
 	New()
 	if !yqlib.SortKeysPreserveAnchors {
 		t.Fatal("constructing the command disabled anchor-preserving key sorting")
+	}
+}
+
+func TestNewDuringSortKeysEvaluation(t *testing.T) {
+	yqlib.InitExpressionParser()
+	expression, err := yqlib.ExpressionParser.ParseExpression("sort_keys(.)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := list.New()
+	nodes.PushBack(&yqlib.CandidateNode{Kind: yqlib.MappingNode})
+	navigator := yqlib.NewDataTreeNavigator()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		New()
+	}()
+	_, err = navigator.GetMatchingNodes(yqlib.Context{MatchingNodes: nodes}, expression)
+	<-done
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
