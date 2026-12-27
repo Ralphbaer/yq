@@ -148,6 +148,11 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`[.refs[].settings | sort_keys(.) | keys | join(",")]`, `join("/")`, "b,z,a/b,z,a/b,z,a",
 		},
 		{
+			"bracket target selected through three aliases",
+			"bundle: &bundle {settings: {z: &v 1, a: *v, b: 2}}\nrefs: [*bundle, *bundle, *bundle]",
+			`[.refs[] | sort_keys(.["settings"]) | .settings | keys | join(",")]`, `join("/")`, "b,z,a/b,z,a/b,z,a",
+		},
+		{
 			"selected child within a map retained for its alias key",
 			"hint: &k name\ndata: {z: {z: &v 1, a: *v, b: 2}, *k : explicit, a: *k}",
 			`sort_keys(..)`, `.data.z | keys | join(",")`, "b,z,a",
@@ -551,7 +556,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
 			source.WriteString("}}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
-			benchmarkRecursiveKeySort(b, source.String(), ".refs[].settings | sort_keys(.)")
+			input := source.String()
+			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
+			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
 		})
 	}
 }

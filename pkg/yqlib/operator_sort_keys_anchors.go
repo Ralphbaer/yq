@@ -125,6 +125,9 @@ func (p *sortFieldPath) read(expr *ExpressionNode) bool {
 
 func (p *sortFieldPath) readOnlyOn(node *CandidateNode) bool {
 	for step, field := range p.fields {
+		if node.Kind == AliasNode && node.Alias != nil {
+			node = node.Alias
+		}
 		if node.Tag == "!!null" || node.Kind == SequenceNode || node.Kind == AliasNode {
 			return false
 		}
