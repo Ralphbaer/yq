@@ -48,6 +48,20 @@ EOM
   assertEquals "$expected" "$X"
 }
 
+testSortedJsonWithSharedMergeSource() {
+  cat >test.yml <<'EOL'
+hint: &k real
+source: &s {*k : inherited}
+recv: {z: {<<: *s}, a: *s}
+EOL
+
+  local expected actual
+  expected=$(./yq --yaml-fix-merge-anchor-to-spec -o=json '.recv' test.yml | ./yq -p=json -o=json -I0 '[.a, .z]')
+  actual=$(./yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json 'sort_keys(.recv) | .recv' test.yml | ./yq -p=json -o=json -I0 '[.a, .z]')
+  assertContains "$expected" "inherited"
+  assertEquals "$expected" "$actual"
+}
+
 testOutputYamlRawDefault() {
   cat >test.yml <<EOL
 a: "cat"
