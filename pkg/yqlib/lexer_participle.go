@@ -53,6 +53,7 @@ var participleYqRules = []*participleYqRule{
 	simpleOp("with_dtf", withDtFormatOpType),
 	simpleOp("error", errorOpType),
 	simpleOp("shuffle", shuffleOpType),
+	simpleOp("sort_keys_preserve_anchors", sortKeysPreserveAnchorsOpType),
 	simpleOp("sortKeys", sortKeysOpType),
 	simpleOp("sort_?keys", sortKeysOpType),
 

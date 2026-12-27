@@ -154,6 +154,7 @@ var sortOpType = &operationType{Type: "SORT", NumArgs: 0, Precedence: 52, Handle
 var shuffleOpType = &operationType{Type: "SHUFFLE", NumArgs: 0, Precedence: 52, Handler: shuffleOperator, CheckForPostTraverse: true}
 
 var sortKeysOpType = &operationType{Type: "SORT_KEYS", NumArgs: 1, Precedence: 52, Handler: sortKeysOperator, CheckForPostTraverse: true}
+var sortKeysPreserveAnchorsOpType = &operationType{Type: "SORT_KEYS_PRESERVE_ANCHORS", NumArgs: 1, Precedence: 52, Handler: sortKeysPreserveAnchorsOperator, CheckForPostTraverse: true}
 
 var joinStringOpType = &operationType{Type: "JOIN", NumArgs: 1, Precedence: 50, Handler: joinStringOperator}
 var subStringOpType = &operationType{Type: "SUBSTR", NumArgs: 1, Precedence: 50, Handler: substituteStringOperator}
