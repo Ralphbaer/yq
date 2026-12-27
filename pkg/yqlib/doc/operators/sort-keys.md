@@ -10,7 +10,11 @@ yq -i -P 'sort_keys(..)' file2.yml
 diff file1.yml file2.yml
 ```
 
-Note that `yq` does not yet consider anchors when sorting by keys - this may result in invalid yaml documents if you are using merge anchors.
+An alias must follow its anchor. When alphabetical order would change which declaration an alias refers to, `sort_keys` keeps the required entries in order. This also applies to anchors inside arrays, mapping keys and values, and to names declared more than once. The final declaration of each name stays in effect for aliases after the selected map.
+
+For strictly alphabetical keys with aliases expanded, use `explode(.) | sort_keys(..)`. If a merge would overwrite the only declaration of an anchor, expand each input with `explode(.)` before merging.
+
+To force alphabetical order in a map while retaining aliases, use `sort_by(key | to_string)`. Its output may put an alias before its anchor.
 
 For more advanced sorting, you can use the [sort_by](https://mikefarah.gitbook.io/yq/operators/sort) function on a map, and give it a custom function like `sort_by(key | downcase)`.
 
@@ -31,6 +35,24 @@ will output
 a: blah
 b: bing
 c: frog
+```
+
+## Sort a map containing an alias
+Given a sample.yml file of:
+```yaml
+c: &c 0
+a: *c
+b: 2
+```
+then
+```bash
+yq 'sort_keys(.)' sample.yml
+```
+will output
+```yaml
+b: 2
+c: &c 0
+a: *c
 ```
 
 ## Sort keys recursively
