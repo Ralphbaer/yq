@@ -74,11 +74,16 @@ const (
 	checkAnchorBindings
 )
 
-func keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyOrder {
+// Classify the order that can be decided from the mapping itself.
+func localKeyOrder(node *CandidateNode) sortKeyOrder {
 	if keysInOrder(node.Content) {
 		return keepKeyOrder
 	}
-	merge := mergeKeyOrder(node.Content, nil)
+	return mergeKeyOrder(node.Content, nil)
+}
+
+func keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyOrder {
+	merge := localKeyOrder(node)
 	if merge == keepKeyOrder {
 		return keepKeyOrder
 	}
@@ -106,13 +111,17 @@ func (b *sortMapBatch) contains(node *CandidateNode) bool {
 	return seen
 }
 
+func (b *sortMapBatch) mayReorder(node *CandidateNode) bool {
+	return node.Kind == MappingNode && b.contains(node) && localKeyOrder(node) != keepKeyOrder
+}
+
 // Follow the edges CandidateNode.doCopy copies. AddChildren copies mapping keys
 // with their metadata and gives values their new parent's key or sequence index.
 func (b *sortMapBatch) copiedOrderIsPending(node *CandidateNode, copyKey bool) bool {
 	if node == nil || len(b.maps) == 0 {
 		return false
 	}
-	if node.Kind == MappingNode && b.contains(node) {
+	if b.mayReorder(node) {
 		return true
 	}
 	if copyKey && node.Key != nil && b.copiedOrderIsPending(node.Key, true) {
@@ -461,13 +470,20 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool 
 	if preservesAnchorBindings(entries, order, last) {
 		return true
 	}
-	constrainKeyOrder(entries)
-	// Filtering alphabetical order gives a valid initial min-heap.
+	constrainAnchorOrder(entries)
+	// Equal spellings are adjacent in stable input order. The ready entries
+	// are already in alphabetical order, which is a valid initial min-heap.
 	ready := make(readySortKeys, 0, len(entries))
+	var previous *sortKeyEntry
 	for _, i := range order {
-		if entries[i].indegree == 0 {
-			ready = append(ready, &entries[i])
+		entry := &entries[i]
+		if previous != nil && previous.key.Value == entry.key.Value {
+			entry.after(previous)
 		}
+		if entry.indegree == 0 {
+			ready = append(ready, entry)
+		}
+		previous = entry
 	}
 	for i := range order {
 		e := heap.Pop(&ready).(*sortKeyEntry)
@@ -502,17 +518,14 @@ func preservesAnchorBindings(entries []sortKeyEntry, order []int, last map[strin
 	return true
 }
 
-func constrainKeyOrder(entries []sortKeyEntry) {
+func constrainAnchorOrder(entries []sortKeyEntry) {
 	type lifetime struct {
 		writer  *sortKeyEntry
 		readers []*sortKeyEntry
 	}
 	names := make(map[string]*lifetime)
-	keys := make(map[string]*sortKeyEntry)
 	for i := range entries {
 		e := &entries[i]
-		e.after(keys[e.key.Value])
-		keys[e.key.Value] = e
 		for _, event := range e.events {
 			name := sortAnchorName(event.node)
 			l := names[name]

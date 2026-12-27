@@ -722,11 +722,14 @@ func BenchmarkSortKeysScalarResults(b *testing.B) {
 
 func BenchmarkSortKeysWideAnchoredMap(b *testing.B) {
 	for _, width := range []int{256, 8192} {
-		var source strings.Builder
+		var declarations, constrained strings.Builder
+		constrained.WriteString("z: &v 1\na: *v\n")
 		for i := width; i > 0; i-- {
-			fmt.Fprintf(&source, "key%05d: &v%d value\n", i, i)
+			fmt.Fprintf(&declarations, "key%05d: &v%d value\n", i, i)
+			fmt.Fprintf(&constrained, "key%05d: value\n", i)
 		}
-		b.Run(strconv.Itoa(width), func(b *testing.B) { benchmarkRecursiveKeySort(b, source.String(), "sort_keys(.)") })
+		b.Run(strconv.Itoa(width)+"/declarations", func(b *testing.B) { benchmarkRecursiveKeySort(b, declarations.String(), "sort_keys(.)") })
+		b.Run(strconv.Itoa(width)+"/constrained", func(b *testing.B) { benchmarkRecursiveKeySort(b, constrained.String(), "sort_keys(.)") })
 	}
 }
 
@@ -777,7 +780,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
-			source.WriteString("}, metadata: {z: &m info, a: *m}, ? {z: last, a: first} : 1}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
+			source.WriteString("}, metadata: {z: &m info, a: *m}, flags: {enabled: true, ready: true}, ? {z: last, a: first} : 1}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
 			input := source.String()
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
 			b.Run("variable", func(b *testing.B) {
@@ -786,6 +789,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
 			b.Run("comparison-key", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.[""] > 0) | .settings) | select(false)`)
+			})
+			b.Run("sorted-map-iteration", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.flags[]) | (.settings, .flags)) | select(false)`)
 			})
 			for _, tc := range []struct{ name, predicate string }{
 				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},

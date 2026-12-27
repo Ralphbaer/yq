@@ -338,7 +338,7 @@ func doTraverseMap(newMatches *orderedmap.OrderedMap, node *CandidateNode, wante
 
 func (t *mapTraversal) visitMap(node *CandidateNode) {
 	// A wildcard or splat can observe a pending sort through a merge source.
-	if t.pendingKeySorts != nil && t.pendingKeySorts.contains(node) {
+	if t.pendingKeySorts != nil && t.pendingKeySorts.mayReorder(node) {
 		t.pendingKeySorts.flush()
 	}
 	// value.Content is a concatenated array of key, value,
