@@ -42,7 +42,7 @@ func compare(prefs compareTypePref) func(d *dataTreeNavigator, context Context, 
 			}
 			// The result owns a copy of its key, whose order must reflect earlier sorts.
 			if pending := context.pendingKeySorts; pending != nil && pending.copiedOrderIsPending(lhs.Key, true) {
-				pending.flush()
+				pending.flushForRead()
 			}
 			target := lhs.CopyWithoutContent()
 			boolV, err := compareScalars(context, prefs, lhs, rhs)

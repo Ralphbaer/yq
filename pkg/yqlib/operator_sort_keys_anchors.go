@@ -99,8 +99,9 @@ func keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyO
 // A selector can return scalars or the same physical map many times. The
 // original context supplies output multiplicity; only distinct maps need work.
 type sortMapBatch struct {
-	maps     []*CandidateNode
-	selected map[*CandidateNode]sortKeyOrder
+	maps      []*CandidateNode
+	selected  map[*CandidateNode]sortKeyOrder
+	completed map[*CandidateNode]bool
 }
 
 func (b *sortMapBatch) contains(node *CandidateNode) bool {
@@ -139,7 +140,7 @@ func (b *sortMapBatch) copiedOrderIsPending(node *CandidateNode, copyKey bool) b
 func (b *sortMapBatch) add(matches *list.List) {
 	for el := matches.Front(); el != nil; el = el.Next() {
 		node := el.Value.(*CandidateNode)
-		if node.Kind != MappingNode || b.contains(node) {
+		if node.Kind != MappingNode || b.completed[node] || b.contains(node) {
 			continue
 		}
 		if len(b.maps) != 0 {
@@ -152,7 +153,23 @@ func (b *sortMapBatch) add(matches *list.List) {
 	}
 }
 
+// A read can force pending sorts without invalidating their results.
+func (b *sortMapBatch) flushForRead() {
+	if b.completed == nil {
+		b.completed = make(map[*CandidateNode]bool, len(b.maps))
+	}
+	for _, node := range b.maps {
+		b.completed[node] = true
+	}
+	b.sortPending()
+}
+
 func (b *sortMapBatch) flush() {
+	b.completed = nil
+	b.sortPending()
+}
+
+func (b *sortMapBatch) sortPending() {
 	if len(b.maps) == 0 {
 		return
 	}
@@ -173,7 +190,8 @@ func (b *sortMapBatch) flush() {
 			cache.sortMap(node, order == checkAnchorBindings)
 		}
 	}
-	*b = sortMapBatch{}
+	b.maps = nil
+	b.selected = nil
 }
 
 func keysInOrder(content []*CandidateNode) bool {

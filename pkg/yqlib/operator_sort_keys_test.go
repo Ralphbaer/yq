@@ -307,8 +307,18 @@ func TestSortKeysBatchKeepsDistinctMaps(t *testing.T) {
 	if len(batch.maps) != 2 || batch.maps[0] != first || batch.maps[1] != second {
 		t.Fatalf("expected both maps once in encounter order, got %v", batch.maps)
 	}
+	batch.flushForRead()
+	batch.add(&input)
+	if len(batch.maps) != 0 {
+		t.Fatal("read-only observation scheduled completed maps again")
+	}
+	batch.flush() // A mutation can invalidate the completed maps even with no pending work.
+	batch.add(&input)
+	if len(batch.maps) != 2 {
+		t.Fatal("maps were skipped after a mutation")
+	}
 	batch.flush()
-	if len(batch.maps) != 0 || batch.selected != nil {
+	if len(batch.maps) != 0 || batch.selected != nil || batch.completed != nil {
 		t.Fatal("finished batch retained maps")
 	}
 }
@@ -780,7 +790,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
-			source.WriteString("}, metadata: {z: &m info, a: *m}, flags: {enabled: true, ready: true}, ? {z: last, a: first} : 1}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
+			source.WriteString("}, metadata: {z: &m info, a: *m}, flags: {enabled: true, ready: true}, constrained: {z: &f true, a: *f, free: true}, ? {z: last, a: first} : 1}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
 			input := source.String()
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
 			b.Run("variable", func(b *testing.B) {
@@ -792,6 +802,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			})
 			b.Run("sorted-map-iteration", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.flags[]) | (.settings, .flags)) | select(false)`)
+			})
+			b.Run("constrained-map-iteration", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(select(.constrained[]) | (.settings, .constrained)) | select(false)`)
 			})
 			for _, tc := range []struct{ name, predicate string }{
 				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},
