@@ -19,7 +19,7 @@ yq --yaml-sort-keys-preserve-anchors 'sort_keys(.)' sample.yml
 # {b: 2, c: &c 0, a: *c}
 ```
 
-The option uses alphabetical order wherever all bindings survive, including the final declaration visible to later aliases. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. Keys with the same spelling keep their own values and relative order, including differently typed keys such as `1` and `"1"`.
+The option uses alphabetical order wherever all bindings survive, including the final declaration visible to later aliases. When that order would change a binding, declarations with the same name keep their original order and independent keys are taken alphabetically. YAML keys with the same spelling keep their own values and relative order, including differently typed keys such as `1` and `"1"`.
 
 Maps that use an alias as a key keep their input order so merge expansion preserves explicit overrides. Maps with a key explicitly tagged as a merge under a spelling other than `<<` also keep their order to preserve merge precedence. With legacy merge-key precedence, the map also keeps its order if a `<<` source is nonempty in memory or in the emitted YAML, or if its emptiness cannot be verified within the selected map. After an expression changes an anchor or alias name, legacy expansion can still use the previous in-memory target until the YAML is reopened. A list of two or more merge sources keeps the map in input order, even if each source is empty.
 
@@ -29,13 +29,13 @@ When a merge source that contains aliases is also referenced elsewhere, legacy `
 yq --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors -o=json 'explode(..) | sort_keys(.config) | .config' sample.yml
 ```
 
-To sort the JSON that legacy expansion already produces, convert first:
+For a shared source with string values and distinct JSON member names, convert first to keep the fields from legacy expansion. The second pass uses spec mode so a literal JSON key named `<<` remains an ordinary field. The yq JSON reader uses floating-point numbers. Use a JSON reader that preserves numeric literals for large integers or long decimals.
 
 ```bash
-yq -o=json '.' sample.yml | yq -p=json -o=json --yaml-sort-keys-preserve-anchors 'sort_keys(..)'
+yq -o=json '.' sample.yml | yq -p=json -o=json --yaml-fix-merge-anchor-to-spec --yaml-sort-keys-preserve-anchors 'sort_keys(..)'
 ```
 
-Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can enable the process-wide `yqlib.SortKeysPreserveAnchors` setting before starting evaluations. The option also changes key order when converting anchored YAML to JSON. Use the default for strictly alphabetical JSON keys.
+Set `YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS=true` to enable the option in scripts. Go callers can enable the process-wide `yqlib.SortKeysPreserveAnchors` setting before starting evaluations. The option can also change key order when converting anchored YAML to JSON.
 
 The option preserves the bindings visible in the YAML being sorted. If a previous merge has already moved, shadowed or removed a declaration, a later reader can still resolve a different value or report an unknown anchor. To keep the values from two original input files, expand their aliases before merging.
 
