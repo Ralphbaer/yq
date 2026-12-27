@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,10 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`(.c alias = "x") | (.a anchor = "x") | sort_keys(.)`, `.c | explode(.)`, "two",
 		},
 		{
+			"renamed alias while reordering", "a: &y one\nz: &x two\nc: *y",
+			`(.c alias = "x") | (.a anchor = "x") | sort_keys(.)`, `.c | explode(.)`, "two",
+		},
+		{
 			"equal-valued declarations", "z: &x same\ny: *x\nb: &x same\na: *x",
 			`sort_keys(.)`, `.z = "first" | .b = "second" | [(.y | explode(.)), (.a | explode(.))] | join(",")`, "first,second",
 		},
@@ -96,12 +101,44 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
 		},
 		{
+			"single-source merge sequence", "z: &base {}\ny: 1\n<<: [*base]\nb: 2",
+			`sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
+		},
+		{
+			"empty merge sequence", "{z: &bind 1, <<: [], a: *bind}",
+			`sort_keys(.)`, `keys | join(",")`, "<<,z,a",
+		},
+		{
+			"precedence across multiple physical merges", "{z: &one {v: first}, y: &two {v: second}, <<: *one, v: explicit, <<: *two, a: *one}",
+			`sort_keys(.)`, `.v`, "second",
+		},
+		{
 			"strict alphabetical order after expanding", "c: &c 0\na: *c\nb: 2",
 			`explode(.) | sort_keys(..)`, `keys | join(",")`, "a,b,c",
 		},
 		{
 			"expand each input before overwriting its anchor", "[{z: &x first, a: *x}, {z: other}]",
 			`map(explode(.)) | .[0] * .[1] | sort_keys(..)`, `.a`, "first",
+		},
+		{
+			"expand each input before displacing its anchor", "[{z: old, a: old}, {a: &cfg 42, z: *cfg}]",
+			`map(explode(.)) | .[0] * .[1] | sort_keys(..)`, `.z`, "42",
+		},
+		{
+			"expand before a merge shadows an alias target", "[{a: &cfg 7, z: placeholder, m: placeholder}, {m: &cfg 42, z: *cfg}]",
+			`map(explode(.)) | .[0] * .[1] | sort_keys(..)`, `.z`, "42",
+		},
+		{
+			"strict key order repairs this forward reference", "[{z: old, a: old}, {a: &cfg 42, z: *cfg}]",
+			`.[0] * .[1] | sort_by(key | to_string)`, `.z | explode(.)`, "42",
+		},
+		{
+			"strict recursive key order for a merged file", "[{map: {z: old, a: old}}, {map: {a: &cfg 42, z: *cfg}}]",
+			`.[0] * .[1] | (.. | select(kind == "map")) |= sort_by(key | to_string)`, `.map.z | explode(.)`, "42",
+		},
+		{
+			"preserve redeclaration order on fallback", "{d: &x first, b: &x second, c: &x last, a: *x}",
+			`sort_keys(.)`, `keys | join(",")`, "d,b,c,a",
 		},
 		{
 			"self-referential value", "z: &tree {self: *tree}\na: *tree",
@@ -177,8 +214,8 @@ func TestSortKeysMergedFiles(t *testing.T) {
 }
 
 func TestSortKeysWithAnEarlierDocument(t *testing.T) {
-	const input = "outer: &x first\n---\nmap: {a: *x}\n"
-	const expression = `select(di==0), (select(di==0).outer as $d | select(di==1) | .map += {"z": $d} | sort_keys(.map))`
+	const input = "outer: &x first\n---\nmap: {z: *x, m: 0}\n"
+	const expression = `select(di==0), (select(di==0).outer as $d | select(di==1) | .map += {"a": $d} | sort_keys(.map))`
 	evaluate := func(expr, stream string) string {
 		t.Helper()
 		output, err := NewStringEvaluator().EvaluateAll(expr, stream, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
@@ -188,9 +225,42 @@ func TestSortKeysWithAnEarlierDocument(t *testing.T) {
 		return output
 	}
 	sorted := evaluate(expression, input)
-	got := evaluate(`(select(di==0).outer="outside") | (select(di==1).map.z="inside") | select(di==1) | .map.a | explode(.)`, sorted)
+	got := evaluate(`(select(di==0).outer="outside") | (select(di==1).map.a="inside") | select(di==1) | .map.z | explode(.)`, sorted)
 	if strings.TrimSpace(got) != "outside" {
 		t.Fatalf("alias in second document resolved to %q", got)
+	}
+}
+
+// Restore the original key order on every iteration so each run does the sort.
+func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
+	for _, depth := range []int{64, 128, 256, 512} {
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
+			var source strings.Builder
+			for i := range depth {
+				name := "v" + strconv.Itoa(i)
+				source.WriteString("{z: &" + name + " value, a: *" + name + ", y: ")
+			}
+			source.WriteString("{}" + strings.Repeat("}", depth))
+			docs, err := ReadDocuments(strings.NewReader(source.String()), NewYamlDecoder(ConfiguredYamlPreferences))
+			if err != nil {
+				b.Fatal(err)
+			}
+			root := docs.Front().Value.(*CandidateNode)
+			original := make(map[*CandidateNode][]*CandidateNode, depth)
+			for n := root; len(n.Content) > 0; n = n.Content[5] {
+				original[n] = n.Content
+			}
+			evaluator := NewAllAtOnceEvaluator()
+			b.ReportAllocs()
+			for b.Loop() {
+				for n, content := range original {
+					n.Content = content
+				}
+				if _, err := evaluator.EvaluateNodes("sort_keys(..)", root); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

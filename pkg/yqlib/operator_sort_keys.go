@@ -15,14 +15,21 @@ func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *Exp
 			return Context{}, err
 		}
 
-		var anchors map[*CandidateNode]bool
+		var cache sortKeyCache
 		if rhs.MatchingNodes.Len() > 1 {
-			anchors = make(map[*CandidateNode]bool)
+			cache.presence = make(map[*CandidateNode]bool)
+			cache.selected = make(map[*CandidateNode]bool)
+			for match := rhs.MatchingNodes.Front(); match != nil; match = match.Next() {
+				node := match.Value.(*CandidateNode)
+				if node.Kind == MappingNode {
+					cache.selected[node] = true
+				}
+			}
 		}
 		for childEl := rhs.MatchingNodes.Front(); childEl != nil; childEl = childEl.Next() {
 			node := childEl.Value.(*CandidateNode)
 			if node.Kind == MappingNode {
-				sortKeys(node, anchors)
+				sortKeys(node, &cache)
 			}
 		}
 
@@ -30,24 +37,28 @@ func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *Exp
 	return context, nil
 }
 
-func sortKeys(node *CandidateNode, anchors map[*CandidateNode]bool) {
-	content := node.Content
-	n := len(content) / 2
-	sorted := true
-	for i := 1; i < n && sorted; i++ {
-		sorted = content[2*i-2].Value <= content[2*i].Value
+func keysInOrder(content []*CandidateNode) bool {
+	for i := 2; i < len(content); i += 2 {
+		if content[i].Value < content[i-2].Value {
+			return false
+		}
 	}
-	if sorted {
+	return true
+}
+
+func sortKeys(node *CandidateNode, cache *sortKeyCache) {
+	content := node.Content
+	if keysInOrder(content) {
 		return
 	}
 
-	order := make([]int, n)
+	order := make([]int, len(content)/2)
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(i, j int) int { return strings.Compare(content[2*i].Value, content[2*j].Value) })
-	if multiplePairsHaveAnchors(content, anchors) {
-		orderAnchoredKeys(content, order, anchors)
+	if multiplePairsHaveAnchors(content, cache.presence) {
+		cache.orderAnchoredKeys(node, order)
 	}
 
 	// Move each key with its own value, including keys of different types
@@ -84,7 +95,7 @@ func hasSortAnchor(node *CandidateNode, cache map[*CandidateNode]bool) bool {
 	if node.Kind == AliasNode || node.Anchor != "" {
 		return true
 	}
-	if len(node.Content) == 0 {
+	if !node.CanVisitValues() || len(node.Content) == 0 {
 		return false
 	}
 	if found, ok := cache[node]; ok {
@@ -108,30 +119,97 @@ type keyAnchorEvent struct {
 	source sortKeyBinding
 }
 
-func (e *sortKeyEntry) collect(node *CandidateNode, cache map[*CandidateNode]bool, active map[string]sortKeyBinding) {
+func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBinding) {
 	if node.Kind == AliasNode {
-		e.events = append(e.events, keyAnchorEvent{node, active[node.Value]})
-		return
-	}
-	if node.Anchor != "" {
+		source := active[node.Value]
+		e.events = append(e.events, keyAnchorEvent{node, source})
+		if node == e.value || (e.value.Kind == SequenceNode && len(e.value.Content) == 1 && node == e.value.Content[0]) {
+			e.mergeSource = source.node
+		}
+	} else {
 		source := sortKeyBinding{e, node}
 		active[node.Anchor] = source
 		e.events = append(e.events, keyAnchorEvent{node, source})
 	}
-	if found, visited := cache[node]; visited && !found {
-		return
+}
+
+// Subtree spans refer to the declaration and alias tokens in emission order.
+// Sorting nested keys preserves a subtree's incoming reads and final writes,
+// so a recursive selector can reuse the same index across its selected maps.
+type sortKeySpan struct{ start, end int }
+
+type sortKeyCache struct {
+	presence map[*CandidateNode]bool
+	selected map[*CandidateNode]bool
+	tokens   []*CandidateNode
+	spans    map[*CandidateNode]sortKeySpan
+	names    map[string]*sortKeyPositions
+}
+
+type sortKeyPositions struct{ all, declarations []int }
+
+func (c *sortKeyCache) index(node *CandidateNode) {
+	start := len(c.tokens)
+	if node.Kind == AliasNode || node.Anchor != "" {
+		name := node.Anchor
+		if node.Kind == AliasNode {
+			name = node.Value
+		}
+		positions := c.names[name]
+		if positions == nil {
+			positions = &sortKeyPositions{}
+			c.names[name] = positions
+		}
+		positions.all = append(positions.all, start)
+		if node.Kind != AliasNode {
+			positions.declarations = append(positions.declarations, start)
+		}
+		c.tokens = append(c.tokens, node)
 	}
-	for _, child := range node.Content {
-		e.collect(child, cache, active)
+	if node.CanVisitValues() {
+		for _, child := range node.Content {
+			c.index(child)
+		}
+	}
+	if len(c.tokens) != start {
+		c.spans[node] = sortKeySpan{start, len(c.tokens)}
+	}
+}
+
+func (c *sortKeyCache) entryTokens(e *sortKeyEntry, names map[string]bool, active map[string]sortKeyBinding) {
+	for _, node := range [2]*CandidateNode{e.key, e.value} {
+		span := c.spans[node]
+		if names == nil {
+			for _, token := range c.tokens[span.start:span.end] {
+				e.record(token, active)
+			}
+			continue
+		}
+		// Moving a pair can change only its first read before a declaration
+		// and the last declaration visible to another pair, for each name.
+		for name := range names {
+			positions := c.names[name]
+			i, _ := slices.BinarySearch(positions.all, span.start)
+			if i < len(positions.all) && positions.all[i] < span.end {
+				if first := c.tokens[positions.all[i]]; first.Kind == AliasNode {
+					e.record(first, active)
+				}
+			}
+			j, _ := slices.BinarySearch(positions.declarations, span.end)
+			if j > 0 && positions.declarations[j-1] >= span.start {
+				e.record(c.tokens[positions.declarations[j-1]], active)
+			}
+		}
 	}
 }
 
 type sortKeyEntry struct {
-	index      int
-	key, value *CandidateNode
-	events     []keyAnchorEvent
-	next       []*sortKeyEntry
-	indegree   int
+	index       int
+	key, value  *CandidateNode
+	mergeSource *CandidateNode
+	events      []keyAnchorEvent
+	next        []*sortKeyEntry
+	indegree    int
 }
 
 func (e *sortKeyEntry) after(other *sortKeyEntry) {
@@ -156,14 +234,71 @@ func (h *readySortKeys) Pop() any {
 	return e
 }
 
-func orderAnchoredKeys(content []*CandidateNode, order []int, cache map[*CandidateNode]bool) {
+func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
+	if _, exists := c.spans[node]; !exists {
+		if c.spans == nil {
+			c.spans = make(map[*CandidateNode]sortKeySpan)
+			c.names = make(map[string]*sortKeyPositions)
+		}
+		// A selector can list children before their parents. Index the
+		// outermost selected map that also needs anchor-aware sorting.
+		root := node
+		if c.selected != nil {
+			for parent := node.Parent; parent != nil; parent = parent.Parent {
+				if c.selected[parent] && !keysInOrder(parent.Content) && multiplePairsHaveAnchors(parent.Content, c.presence) {
+					root = parent
+				}
+			}
+		}
+		if _, indexed := c.spans[root]; !indexed {
+			c.index(root)
+		}
+		if _, indexed := c.spans[node]; !indexed && root != node {
+			// Parent links on constructed values need not describe their physical contents.
+			c.index(node)
+		}
+	}
 	entries := make([]sortKeyEntry, len(order))
-	last := make(map[string]sortKeyBinding)
+	largest, largestSize, total := 0, 0, 0
 	for i := range entries {
 		e := &entries[i]
-		e.index, e.key, e.value = i, content[2*i], content[2*i+1]
-		e.collect(e.key, cache, last)
-		e.collect(e.value, cache, last)
+		e.index, e.key, e.value = i, node.Content[2*i], node.Content[2*i+1]
+		key, value := c.spans[e.key], c.spans[e.value]
+		size := key.end - key.start + value.end - value.start
+		total += size
+		if size > largestSize {
+			largest, largestSize = i, size
+		}
+	}
+
+	// On a deeply nested map most tokens can belong to one entry. Only names
+	// in the other entries can impose an ordering across the two sides.
+	var shared map[string]bool
+	if largestSize > total-largestSize {
+		shared = make(map[string]bool)
+		for i := range entries {
+			if i == largest {
+				continue
+			}
+			for _, child := range [2]*CandidateNode{entries[i].key, entries[i].value} {
+				s := c.spans[child]
+				for _, token := range c.tokens[s.start:s.end] {
+					if token.Kind == AliasNode {
+						shared[token.Value] = true
+					} else {
+						shared[token.Anchor] = true
+					}
+				}
+			}
+		}
+	}
+	last := make(map[string]sortKeyBinding)
+	for i := range entries {
+		var names map[string]bool
+		if i == largest {
+			names = shared
+		}
+		c.entryTokens(&entries[i], names, last)
 	}
 	if preservesAnchorBindings(entries, order, last) {
 		return
@@ -172,10 +307,11 @@ func orderAnchoredKeys(content []*CandidateNode, order []int, cache map[*Candida
 	if !ConfiguredYamlPreferences.FixMergeAnchorToSpec {
 		constrainMergeKeys(entries)
 	}
+	// Filtering alphabetical order gives a valid initial min-heap.
 	ready := make(readySortKeys, 0, len(entries))
-	for i := range entries {
+	for _, i := range order {
 		if entries[i].indegree == 0 {
-			heap.Push(&ready, &entries[i])
+			ready = append(ready, &entries[i])
 		}
 	}
 	for i := range order {
@@ -231,6 +367,7 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 				l = &lifetime{}
 				names[name] = l
 			}
+			// In the fallback, preserve the input order of declarations of the same name.
 			e.after(l.writer)
 			if event.node.Kind != AliasNode {
 				// No alias may cross the next declaration of the same name.
@@ -249,17 +386,32 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 // alphabetical sort would break an alias, retain the input precedence for
 // keys supplied by a merge. An inherited or nested source can supply any key.
 func constrainMergeKeys(entries []sortKeyEntry) {
+	var merges []int
 	for i := range entries {
-		merge := &entries[i]
-		if merge.key.Tag != "!!merge" {
-			continue
+		if entries[i].key.Tag == "!!merge" {
+			merges = append(merges, i)
 		}
+	}
+	for k, mergeIndex := range merges {
+		start, end := 0, len(entries)
+		// With multiple physical merge keys, keep the order across adjacent
+		// merges. Each explicit entry belongs to at most two such intervals.
+		if k > 0 {
+			start = merges[k-1]
+		}
+		if k+1 < len(merges) {
+			end = merges[k+1]
+		}
+		merge := &entries[mergeIndex]
 		source := merge.value
+		if source.Kind == SequenceNode && len(source.Content) == 1 {
+			source = source.Content[0]
+		}
 		if source.Kind == AliasNode {
-			source = merge.events[len(merge.events)-1].source.node
+			source = merge.mergeSource
 		}
 		var supplied map[string]bool
-		if source != nil && source.Kind == MappingNode {
+		if len(merges) == 1 && source != nil && (source.Kind == MappingNode || (source.Kind == SequenceNode && len(source.Content) == 0)) {
 			supplied = make(map[string]bool, len(source.Content)/2)
 			for j := 0; j < len(source.Content); j += 2 {
 				key := source.Content[j]
@@ -270,12 +422,12 @@ func constrainMergeKeys(entries []sortKeyEntry) {
 				supplied[key.Value] = true
 			}
 		}
-		for j := range entries {
+		for j := start; j < end; j++ {
 			other := &entries[j]
 			if supplied != nil && other.key.Tag != "!!merge" && !supplied[other.key.Value] {
 				continue
 			}
-			if j < i {
+			if j < mergeIndex {
 				merge.after(other)
 			} else {
 				other.after(merge)
