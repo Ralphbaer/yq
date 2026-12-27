@@ -315,6 +315,27 @@ func TestSortKeysBatchKeepsDistinctMaps(t *testing.T) {
 	}
 }
 
+func TestSortKeysUsesExistingTargetsAcrossInputs(t *testing.T) {
+	for _, tc := range []struct {
+		selector string
+		reuse    bool
+	}{
+		{`keys[]`, false},
+		{`keys[] | .nested`, false},
+		{`(keys[], .settings)`, false},
+		{`select(keys[]) | .settings`, true},
+		{`keys[] | $settings`, true},
+	} {
+		expr, err := getExpressionParser().ParseExpression(tc.selector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := canReuseKeySorts(expr); got != tc.reuse {
+			t.Errorf("%s: got cache reuse %v, want %v", tc.selector, got, tc.reuse)
+		}
+	}
+}
+
 func TestSortKeysIndexGrowthStaysWithinBudget(t *testing.T) {
 	source := "tree: {m: {x: 1}, z: 2}\noutside: [" + strings.Repeat("v, ", 8192) + "]"
 	nodes, err := ReadDocuments(strings.NewReader(source), NewYamlDecoder(ConfiguredYamlPreferences))

@@ -32,30 +32,58 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	return context, nil
 }
 
-// These selectors only read nodes, apart from the null conversions and array
-// growth that explicitly invalidate the active sort's cache.
+type sortSelection uint8
+
+const (
+	mayMutateSortTargets sortSelection = iota
+	temporarySortTargets
+	existingSortTargets
+)
+
+// Only retain maps that a later input can select again. For example, keys[]
+// returns copies, while select(keys[]) returns the original input nodes.
 func canReuseKeySorts(expr *ExpressionNode) bool {
-	if expr == nil {
-		return true
+	return classifySortSelection(expr, existingSortTargets) == existingSortTargets
+}
+
+func classifySortSelection(expr *ExpressionNode, input sortSelection) sortSelection {
+	if expr == nil || input == mayMutateSortTargets {
+		return input
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case valueOpType, keysOpType, selfReferenceOpType, emptyOpType, traversePathOpType, recursiveDescentOpType,
-		lengthOpType, notOpType, getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
-		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
-		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
-		return true
-	case selectOpType, hasOpType, testOpType, equalsOpType, notEqualsOpType, compareOpType,
-		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType, blockOpType:
-		return canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS)
+	case emptyOpType, getVariableOpType:
+		return existingSortTargets
+	case selfReferenceOpType, traversePathOpType, recursiveDescentOpType, getKeyOpType, getParentOpType:
+		return input
+	case valueOpType, keysOpType, lengthOpType, notOpType, isKeyOpType, getPathOpType, getKindOpType,
+		getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType, getDocumentIndexOpType,
+		getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
+		return temporarySortTargets
+	case pipeOpType, shortPipeOpType:
+		return classifySortSelection(expr.RHS, classifySortSelection(expr.LHS, input))
+	case unionOpType, alternativeOpType:
+		// Either operand can supply the result.
+		return min(classifySortSelection(expr.LHS, input), classifySortSelection(expr.RHS, input))
+	case selectOpType:
+		if classifySortSelection(expr.RHS, input) != mayMutateSortTargets {
+			return input
+		}
+	case hasOpType, testOpType, equalsOpType, notEqualsOpType, compareOpType, andOpType, orOpType, blockOpType:
+		if classifySortSelection(expr.LHS, input) != mayMutateSortTargets && classifySortSelection(expr.RHS, input) != mayMutateSortTargets {
+			return temporarySortTargets
+		}
 	case stringInterpolationOpType:
-		return !strings.Contains(op.StringValue, `\(`)
+		if !strings.Contains(op.StringValue, `\(`) {
+			return temporarySortTargets
+		}
 	case traverseArrayOpType:
-		return expr.RHS != nil && expr.RHS.Operation.OperationType == collectOpType &&
-			canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS.RHS)
-	default:
-		return false
+		if expr.RHS != nil && expr.RHS.Operation.OperationType == collectOpType &&
+			classifySortSelection(expr.RHS.RHS, input) != mayMutateSortTargets {
+			return classifySortSelection(expr.LHS, input)
+		}
 	}
+	return mayMutateSortTargets
 }
 
 type sortKeyOrder uint8
@@ -189,7 +217,7 @@ func (c *sortKeyCache) sortMap(node *CandidateNode, needsIndex bool) {
 			// References reached via aliases or constructed values can lie outside root.
 			c.indexIfNeeded(node)
 		}
-		if !c.orderAnchoredKeys(node, order) {
+		if !c.orderAnchoredKeys(node, order) || slices.IsSorted(order) {
 			return
 		}
 	}
@@ -424,9 +452,6 @@ func (c *sortKeyCache) indexIfNeeded(root *CandidateNode) {
 		detectOverlap = &overlap
 	}
 	size := c.index(root, detectOverlap)
-	if _, found := c.spans[root]; !found {
-		c.spans[root] = sortKeySpan{} // Remember even an anchor-free enclosing root.
-	}
 	if overlap {
 		// Child-first selections can otherwise rebuild the entire index for each parent.
 		// Include at most one more subtree's worth of nodes above this observed overlap.
