@@ -190,6 +190,27 @@ var jsonScenarios = []formatScenario{
 		scenarioType: "encode",
 	},
 	{
+		description:  "Encode json: scalar starting with three dashes after a document separator",
+		skipDoc:      true,
+		input:        "--- --- 123\n",
+		expected:     "\"--- 123\"\n",
+		scenarioType: "encode",
+	},
+	{
+		description:  "Encode json: three dashes before a Unicode line break",
+		skipDoc:      true,
+		input:        "--- ---\u0085123\n",
+		expected:     "\"--- 123\"\n",
+		scenarioType: "encode",
+	},
+	{
+		description:  "Encode json: separate document markers with a bare carriage return",
+		skipDoc:      true,
+		input:        "---\r--- 123\r",
+		expected:     "123\n",
+		scenarioType: "encode",
+	},
+	{
 		description:  "Encode json: signed hex int",
 		skipDoc:      true,
 		input:        `+0x12`,

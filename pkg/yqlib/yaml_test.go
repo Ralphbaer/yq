@@ -9,6 +9,19 @@ import (
 
 var yamlFormatScenarios = []formatScenario{
 	{
+		description: "inline separator followed by three dashes at EOF",
+		skipDoc:     true,
+		input:       "--- ---",
+		expression:  "[.]",
+		expected:    "- '---'\n",
+	},
+	{
+		description: "inline separator before a key starting with three dashes",
+		skipDoc:     true,
+		input:       "--- ---cat: 42\nbar: 43\n",
+		expected:    "---\n'---cat': 42\nbar: 43\n",
+	},
+	{
 		description: "inline separator comment retains the following line",
 		skipDoc:     true,
 		input:       "--- # header\nfoo: 42\n",

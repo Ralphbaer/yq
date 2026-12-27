@@ -17,6 +17,8 @@ var (
 	yamlDirectiveLineRe = regexp.MustCompile(`^\s*%YAML`)
 	separatorLineRe     = regexp.MustCompile(`^\s*---\s*$`)
 	separatorPrefixRe   = regexp.MustCompile(`^\s*---\s+`)
+	// go-yaml recognises NEL, LS and PS as line breaks as well as CR and LF.
+	inlineSeparatorRe = regexp.MustCompile(`^\s*---[ \t]+---($|[ \t\r\n\x85\x{2028}\x{2029}])`)
 )
 
 type yamlDecoder struct {
@@ -78,9 +80,7 @@ func (dec *yamlDecoder) processReadStream(reader *bufio.Reader) (io.Reader, stri
 		}
 
 		// Handle lines that start with '--- ' followed by more content (e.g. '--- cat')
-		if separatorPrefixRe.MatchString(line) {
-			match := separatorPrefixRe.FindString(line)
-			remainder := line[len(match):]
+		if match := separatorPrefixRe.FindString(line); match != "" {
 			// normalise separator newline: if original had none, default to LF
 			sepNewline := newline
 			if sepNewline == "" {
@@ -88,12 +88,12 @@ func (dec *yamlDecoder) processReadStream(reader *bufio.Reader) (io.Reader, stri
 			}
 			sb.WriteString("$yqDocSeparator$")
 			sb.WriteString(sepNewline)
-			// push the remainder back onto the reader and continue processing
-			reader = bufio.NewReader(io.MultiReader(strings.NewReader(remainder+newline), reader))
-			if errors.Is(err, io.EOF) && remainder == "" {
-				return reader, sb.String(), nil
+			// Keep the original line if moving the scalar to column one would start a new document.
+			if !inlineSeparatorRe.MatchString(line) {
+				remainder := line[len(match):]
+				reader = bufio.NewReader(io.MultiReader(strings.NewReader(remainder+newline), reader))
+				continue
 			}
-			continue
 		}
 
 		// Comments, YAML directives, and blank lines are leading content
