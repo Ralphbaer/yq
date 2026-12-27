@@ -14,6 +14,9 @@ type Context struct {
 	datetimeLayout string
 	arrayPadding   *arrayPaddingBudget   // limits padding across a whole file or evaluation
 	aliasExpansion *aliasExpansionBudget // limits alias expansion across a whole evaluation
+
+	// Read-only indexing can convert a null or grow a sequence.
+	beforeTraversalChange func()
 }
 
 // newEvaluationContext starts a new evaluation, with its own totals for the limits on resource use.
@@ -65,7 +68,7 @@ func (n *Context) SetVariable(name string, value *list.List) {
 }
 
 func (n *Context) ChildContext(results *list.List) Context {
-	clone := Context{DontAutoCreate: n.DontAutoCreate, datetimeLayout: n.datetimeLayout, arrayPadding: n.arrayPadding, aliasExpansion: n.aliasExpansion}
+	clone := *n
 	clone.Variables = make(map[string]*list.List)
 	for variableKey, originalValueList := range n.Variables {
 

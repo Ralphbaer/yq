@@ -158,6 +158,9 @@ func traverseArrayIndices(context Context, matchingNode *CandidateNode, indicesT
 	if matchingNode.Tag == "!!null" {
 		log.Debugf("OperatorArrayTraverse got a null - turning it into an empty array")
 		// auto vivification
+		if context.beforeTraversalChange != nil {
+			context.beforeTraversalChange()
+		}
 		matchingNode.Tag = ""
 		matchingNode.Kind = SequenceNode
 		//check that the indices are numeric, if not, then we should create an object
@@ -221,6 +224,9 @@ func traverseArrayWithIndices(context Context, node *CandidateNode, indices []*C
 		contentLength := len(node.Content)
 		if err := checkArrayPadding(context, index, contentLength); err != nil {
 			return nil, err
+		}
+		if contentLength <= index && context.beforeTraversalChange != nil {
+			context.beforeTraversalChange()
 		}
 		for contentLength <= index {
 			if contentLength == 0 {

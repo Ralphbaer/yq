@@ -15,149 +15,54 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 		return context, nil
 	}
 
-	var guards sortSelectionGuards
-	canGroup := context.MatchingNodes.Len() > 1 && guards.compile(selector)
+	selection := context
+	canGroup := context.MatchingNodes.Len() > 1 && canBatchKeySort(selector)
+	if canGroup {
+		selection.beforeTraversalChange = batch.flush
+	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
-		if !canGroup || !guards.allow(input) {
-			batch.flush() // This selector can observe or change an earlier match.
-		}
-		result, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(input), selector)
+		result, err := d.GetMatchingNodes(selection.SingleReadonlyChildContext(input), selector)
 		if err != nil {
 			batch.flush() // Earlier inputs are still sorted when a later one fails.
 			return Context{}, err
 		}
 		batch.add(result.MatchingNodes)
+		if !canGroup {
+			batch.flush() // The next input can observe or change this match.
+		}
 	}
 	batch.flush()
 	return context, nil
 }
 
-// A literal lookup can change a null into a collection or pad an array.
-// Record only the input paths whose shapes must be checked before delaying a sort.
-type sortInputField struct {
-	parent   *sortInputField
-	key      string
-	required bool
-	value    *CandidateNode
-}
-
-type sortSelectionGuards []*sortInputField
-
-func (g *sortSelectionGuards) compile(expr *ExpressionNode) bool {
-	_, safe := g.visit(expr, &sortInputField{})
-	return safe
-}
-
-// A non-nil result identifies the input field forwarded by this expression.
-// In particular, select evaluates its predicate and forwards the original node.
-func (g *sortSelectionGuards) visit(expr *ExpressionNode, input *sortInputField) (*sortInputField, bool) {
+// Exact lookups and these predicates cannot observe mapping order. The navigator
+// finishes earlier sorts if a lookup actually changes a null or grows a sequence.
+func canBatchKeySort(expr *ExpressionNode) bool {
 	if expr == nil {
-		return input, true
+		return true
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType:
-		return input, true
-	case pipeOpType, shortPipeOpType:
-		left, safe := g.visit(expr.LHS, input)
-		if !safe {
-			return nil, false
-		}
-		return g.visit(expr.RHS, left)
-	case selectOpType:
-		_, safe := g.visit(expr.RHS, input)
-		return input, safe
-	case hasOpType, equalsOpType, notEqualsOpType, andOpType, orOpType:
-		if _, safe := g.visit(expr.LHS, input); !safe {
-			return nil, false
-		}
-		_, safe := g.visit(expr.RHS, input)
-		return nil, safe
-	case valueOpType, getKindOpType, getTagOpType, notOpType:
-		return nil, true
+	case selfReferenceOpType, valueOpType, getKindOpType, getTagOpType, notOpType:
+		return true
+	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, andOpType, orOpType, pipeOpType, shortPipeOpType:
+		return canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS)
 	case stringInterpolationOpType:
-		return nil, !strings.Contains(op.StringValue, `\(`)
+		return !strings.Contains(op.StringValue, `\(`)
 	case traversePathOpType:
-		_, err := parseInt(op.StringValue)
-		return g.field(input, op.StringValue, err == nil)
+		return !strings.ContainsAny(op.StringValue, "*?")
 	case traverseArrayOpType:
 		if expr.RHS == nil || expr.RHS.Operation.OperationType != collectOpType || expr.RHS.RHS == nil {
-			return nil, false
-		}
-		key := expr.RHS.RHS.Operation
-		if key.OperationType != stringInterpolationOpType || strings.Contains(key.StringValue, `\`) {
-			return nil, false
-		}
-		left, safe := g.visit(expr.LHS, input)
-		if !safe {
-			return nil, false
-		}
-		return g.field(left, key.StringValue, true)
-	default:
-		return nil, false
-	}
-}
-
-func (g *sortSelectionGuards) field(input *sortInputField, key string, checkShape bool) (*sortInputField, bool) {
-	if strings.ContainsAny(key, "*?") {
-		return nil, false
-	}
-	if input == nil {
-		return nil, !checkShape
-	}
-	if checkShape {
-		// Register each prefix once, with parents before their children.
-		start := len(*g)
-		for p := input; p != nil && !p.required; p = p.parent {
-			p.required = true
-			*g = append(*g, p)
-		}
-		slices.Reverse((*g)[start:])
-	}
-	return &sortInputField{parent: input, key: key}, true
-}
-
-func (g sortSelectionGuards) allow(input *CandidateNode) bool {
-	for _, field := range g {
-		node := input
-		if field.parent != nil {
-			var known bool
-			node, known = sortMapField(field.parent.value, field.key)
-			if !known {
-				return false
-			}
-		}
-		if node != nil && node.Kind == AliasNode && node.Alias != nil {
-			node = node.Alias
-		}
-		if node != nil && (node.Tag == "!!null" || node.Kind == SequenceNode || node.Kind == AliasNode) {
 			return false
 		}
-		field.value = node
+		key := expr.RHS.RHS.Operation
+		isInteger := key.OperationType == valueOpType && key.CandidateNode != nil && key.CandidateNode.Tag == "!!int"
+		isText := key.OperationType == stringInterpolationOpType && !strings.ContainsAny(key.StringValue, `\*?`)
+		return (isInteger || isText) && canBatchKeySort(expr.LHS)
+	default:
+		return false
 	}
-	return true
-}
-
-// Missing fields and ordinary scalars produce no matches. Let the navigator
-// handle merged or ambiguous fields before any later selection.
-func sortMapField(parent *CandidateNode, field string) (*CandidateNode, bool) {
-	var child *CandidateNode
-	if parent != nil && parent.Kind == MappingNode {
-		for i := 0; i < len(parent.Content); i += 2 {
-			key := parent.Content[i]
-			if isSortMergeKey(key) {
-				return nil, false
-			}
-			if key.Value == field {
-				if child != nil {
-					return nil, false
-				}
-				child = parent.Content[i+1]
-			}
-		}
-	}
-	return child, true
 }
 
 type sortKeyOrder uint8

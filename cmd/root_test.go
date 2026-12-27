@@ -11,6 +11,17 @@ import (
 	"github.com/mikefarah/yq/v4/pkg/yqlib"
 )
 
+func TestNewPreservesConfiguredSortKeys(t *testing.T) {
+	previous := yqlib.SortKeysPreserveAnchors
+	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
+	yqlib.SortKeysPreserveAnchors = true
+
+	New()
+	if !yqlib.SortKeysPreserveAnchors {
+		t.Fatal("constructing the command disabled anchor-preserving key sorting")
+	}
+}
+
 func TestAliasExpansionLimitFlag(t *testing.T) {
 	previousSecurity := yqlib.ConfiguredSecurityPreferences
 	previousOutputFormat, previousIndent := outputFormat, indent

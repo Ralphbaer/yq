@@ -356,7 +356,7 @@ func TestSortKeysBeforeAndAfterArrayPadding(t *testing.T) {
 		{"(.two, .one)", "z,<<,b,a"},
 	} {
 		// Index 2 reached through the alias can pad the other map's merge source.
-		for _, path := range []string{`.y["2"]`, `select(has("y")) | .y["2"]`, `.y | select(true) | .["2"]`} {
+		for _, path := range []string{`.y[2]`, `.y["2"]`, `select(has("y")) | .y[2]`, `select(has("y")) | .y["2"]`, `.y | select(true) | .["2"]`} {
 			expr := tc.inputs + " | sort_keys(" + path + `) | select(key == "one") | .y["2"] | keys | join(",")`
 			got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
 			if err != nil || strings.TrimSpace(got) != tc.want {
@@ -552,6 +552,15 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 	}
 }
 
+func BenchmarkSortKeysArrayIndex(b *testing.B) {
+	for _, depth := range []int{64, 256, 512} {
+		input := strings.Repeat("{z: &v 1, a: *v, items: [", depth) + "{}" + strings.Repeat("]}", depth)
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
+			benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.items[0]) | select(false)`)
+		})
+	}
+}
+
 func BenchmarkSortKeysLongSelectors(b *testing.B) {
 	enableAnchorKeySort(b)
 	docs, err := ReadDocuments(strings.NewReader("{}\n---\n{}"), NewYamlDecoder(ConfiguredYamlPreferences))
@@ -632,7 +641,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 	for _, count := range []int{1, 128, 512} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
 			var source strings.Builder
-			source.WriteString("bundle: &bundle {settings: {z: &v value, a: *v")
+			source.WriteString("bundle: &bundle {settings: {z: &v value, a: *v, enabled: {target: {b: 2, a: 1}}")
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
@@ -640,6 +649,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			input := source.String()
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
+			const filtered = ` | sort_keys(select(kind == "map") | .settings.enabled["target"]) | select(false)`
+			b.Run("all-filtered", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[]"+filtered) })
+			b.Run("one-selected", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, "(.bundle, .refs[])"+filtered) })
 		})
 	}
 }
