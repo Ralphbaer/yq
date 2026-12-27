@@ -56,6 +56,10 @@ func enableAnchorKeySort(t testing.TB) {
 	t.Cleanup(func() { SortKeysPreserveAnchors = previous })
 }
 
+func evaluateSortExpression(expression, input string) (string, error) {
+	return NewStringEvaluator().Evaluate(expression, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+}
+
 // Reopen the emitted YAML so assertions follow the declaration a reader sees.
 func TestSortKeysAnchorBindings(t *testing.T) {
 	enableAnchorKeySort(t)
@@ -177,6 +181,11 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`[.refs[] | sort_keys(.["settings"]) | .settings | keys | join(",")]`, `join("/")`, "b,z,a/b,z,a/b,z,a",
 		},
 		{
+			"declaration positions in separately selected maps",
+			"first: {z: [&v one, &p 1, &q 2], a: *v}\nsecond: {z: [&v two, &r 3, &s 4], a: *v}",
+			`sort_keys((.first, .second))`, `[(.first.a | explode(.)), (.second.a | explode(.))] | join(",")`, "one,two",
+		},
+		{
 			"selected child within a map retained for its alias key",
 			"hint: &k name\ndata: {z: {z: &v 1, a: *v, b: 2}, *k : explicit, a: *k}",
 			`sort_keys(..)`, `.data.z | keys | join(",")`, "b,z,a",
@@ -205,6 +214,10 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 		{
 			"empty merge sequence", "{z: &bind 1, <<: [], a: *bind}",
 			`sort_keys(.)`, `keys | join(",")`, "<<,z,a",
+		},
+		{
+			"two empty legacy merge sources", "z: &first {}\ny: &second {}\n<<: [*first, *second]\na: 1",
+			`sort_keys(.)`, `keys | join(",")`, "z,y,<<,a",
 		},
 		{
 			"precedence across multiple physical merges", "{z: &one {v: first}, y: &two {v: second}, <<: *one, v: explicit, <<: *two, a: *one}",
@@ -237,7 +250,7 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			expr := tt.sort + " | to_yaml | from_yaml | " + tt.probe
-			got, err := NewStringEvaluator().Evaluate(expr, tt.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+			got, err := evaluateSortExpression(expr, tt.input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +334,7 @@ func TestSortKeysModes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, preserve := range []bool{false, true} {
 				SortKeysPreserveAnchors = preserve
-				got, err := NewStringEvaluator().Evaluate(tc.expression, tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+				got, err := evaluateSortExpression(tc.expression, tc.input)
 				want := tc.alphabetical
 				if preserve {
 					want = tc.preserved
@@ -374,12 +387,22 @@ func TestSortKeysChainedFieldPaths(t *testing.T) {
 	}
 }
 
+func TestSortKeysBeforeComparisonCopiesAKey(t *testing.T) {
+	enableAnchorKeySort(t)
+	const input = "? {z: first, a: second}\n: 1\nye: 2\na: 3"
+	const expr = `((.[""] | key), .) | sort_keys(select(has("z") or has((.[""] > 0) | key | .[] | key))) | select(has("ye")) | keys | .[-2:] | join(",")`
+	got, err := evaluateSortExpression(expr, input)
+	if err != nil || strings.TrimSpace(got) != "a,ye" {
+		t.Fatalf("got %q, want a,ye, error %v", got, err)
+	}
+}
+
 func TestSortKeysBeforeMapIteration(t *testing.T) {
 	enableAnchorKeySort(t)
 	const input = "left: &shared {z: &x first, a: *x, b: 2}\nright: {order: *shared, b: true, a: true}"
 	for _, lookup := range []string{`.order[]`, `.order["*"]`} {
 		expr := `(.left, .right) | sort_keys(select(has("z") or has(` + lookup + ` | key))) | select(key == "right") | keys | join(",")`
-		got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		got, err := evaluateSortExpression(expr, input)
 		if err != nil || strings.TrimSpace(got) != "a,b,order" {
 			t.Fatalf("%s: got %q, want a,b,order, error %v", lookup, got, err)
 		}
@@ -399,7 +422,7 @@ func TestSortKeysBeforeAndAfterArrayPadding(t *testing.T) {
 		// Index 2 reached through the alias can pad the other map's merge source.
 		for _, path := range []string{`.y[2]`, `.y["2"]`, `select(has("y")) | .y[2]`, `select(has("y")) | .y["2"]`, `.y | select(true) | .["2"]`, `select((.y // false) and length > 0) | .y[2]`} {
 			expr := tc.inputs + " | sort_keys(" + path + `) | select(key == "one") | .y["2"] | keys | join(",")`
-			got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+			got, err := evaluateSortExpression(expr, input)
 			if err != nil || strings.TrimSpace(got) != tc.want {
 				t.Fatalf("%s: got %q, want %q, error %v", expr, got, tc.want, err)
 			}
@@ -423,7 +446,7 @@ func TestSortKeysExpandBeforeMerge(t *testing.T) {
 		},
 	} {
 		expr := `map(explode(..)) | .[0] * .[1] | sort_keys(..) | to_yaml | from_yaml | ` + tc.probe
-		got, err := NewStringEvaluator().Evaluate(expr, tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		got, err := evaluateSortExpression(expr, tc.input)
 		if err != nil || strings.TrimSpace(got) != tc.want {
 			t.Fatalf("reopened expanded inputs got %q, want %q, error %v", got, tc.want, err)
 		}
@@ -441,7 +464,7 @@ func TestSortKeysMergePrecedence(t *testing.T) {
 		want      string
 	}{{false, "base"}, {true, "explicit"}} {
 		ConfiguredYamlPreferences.FixMergeAnchorToSpec = tc.fixToSpec
-		got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		got, err := evaluateSortExpression(expr, input)
 		if err != nil || strings.TrimSpace(got) != tc.want {
 			t.Fatalf("merge-to-spec %v: got %q, want %q, error %v", tc.fixToSpec, got, tc.want, err)
 		}
@@ -459,7 +482,7 @@ func TestSortKeysAliasKeyOverridesMerge(t *testing.T) {
 		{"hint: &k real\nsource: &s {*k : inherited}\nrecv: {z: {<<: *s}, a: {<<: *s, k: override}}",
 			`sort_keys(.recv) | to_yaml | from_yaml | .recv | explode(.) | [.z.real, .a.real, .a.k] | join(",")`, "inherited,inherited,override"},
 	} {
-		got, err := NewStringEvaluator().Evaluate(tc.expr, tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		got, err := evaluateSortExpression(tc.expr, tc.input)
 		if err != nil || strings.TrimSpace(got) != tc.want {
 			t.Fatalf("expanded merge got %q, want %q, error %v", got, tc.want, err)
 		}
@@ -482,7 +505,7 @@ func TestSortKeysTaggedMergeOrder(t *testing.T) {
 			ConfiguredYamlPreferences.FixMergeAnchorToSpec = tc.spec
 			for _, query := range []string{".data.v", ".data | explode(.) | .v"} {
 				expr := input.prepare + " | sort_keys(.data) | to_yaml | from_yaml | " + query
-				got, err := NewStringEvaluator().Evaluate(expr, input.yaml, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+				got, err := evaluateSortExpression(expr, input.yaml)
 				if err != nil || strings.TrimSpace(got) != tc.want {
 					t.Fatalf("spec %v, %s: got %q, want %q, error %v", tc.spec, expr, got, tc.want, err)
 				}
@@ -496,7 +519,7 @@ func TestSortKeysRecursiveIsIdempotent(t *testing.T) {
 	const input = "{x: &green 1, b: &red 2, a: {z: *red, e: *green}}"
 	evaluate := func(source string) string {
 		t.Helper()
-		sorted, err := NewStringEvaluator().Evaluate("sort_keys(..)", source, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		sorted, err := evaluateSortExpression("sort_keys(..)", source)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -525,7 +548,7 @@ func TestSortKeysMergedFiles(t *testing.T) {
 	}
 
 	const probe = `.z = "left" | .b = "right" | [(.y | explode(.)), (.a | explode(.))] | join(",")`
-	got, err := NewStringEvaluator().Evaluate(probe, sorted.String(), NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+	got, err := evaluateSortExpression(probe, sorted.String())
 	if err != nil || strings.TrimSpace(got) != "left,right" {
 		t.Fatalf("reopening merged files got %q, error %v", got, err)
 	}
@@ -629,6 +652,16 @@ func BenchmarkSortKeysScalarResults(b *testing.B) {
 	}
 }
 
+func BenchmarkSortKeysWideAnchoredMap(b *testing.B) {
+	for _, width := range []int{256, 8192} {
+		var source strings.Builder
+		for i := width; i > 0; i-- {
+			fmt.Fprintf(&source, "key%05d: &v%d value\n", i, i)
+		}
+		b.Run(strconv.Itoa(width), func(b *testing.B) { benchmarkRecursiveKeySort(b, source.String(), "sort_keys(.)") })
+	}
+}
+
 func BenchmarkSortKeysSortedParent(b *testing.B) {
 	for _, count := range []int{1024, 4096} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
@@ -672,7 +705,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 	for _, count := range []int{1, 128, 512} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
 			var source strings.Builder
-			source.WriteString("bundle: &bundle {settings: {z: &v value, a: *v, enabled: {target: {b: 2, a: 1}}")
+			source.WriteString("bundle: &bundle {settings: &cfg {z: &v value, a: *v, enabled: {target: {b: 2, a: 1}}")
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
@@ -681,7 +714,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
 			for _, tc := range []struct{ name, predicate string }{
-				{"length", "length > 0"}, {"default", ".enabled // false"},
+				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
 					benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(select("+tc.predicate+")) | select(false)")

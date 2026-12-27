@@ -36,8 +36,8 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	return context, nil
 }
 
-// These selectors depend on values or node metadata. The navigator finishes
-// earlier sorts before a lookup reads keys in order or changes a receiver.
+// These selectors depend on values or node metadata. Their handlers finish
+// earlier sorts before reading key order, copying a collection key or changing a receiver.
 func canBatchKeySort(expr *ExpressionNode) bool {
 	if expr == nil {
 		return true
@@ -45,7 +45,7 @@ func canBatchKeySort(expr *ExpressionNode) bool {
 	op := expr.Operation
 	switch op.OperationType {
 	case selfReferenceOpType, valueOpType, emptyOpType, traversePathOpType,
-		getKindOpType, getTagOpType, getKeyOpType, isKeyOpType, lengthOpType, notOpType:
+		getKindOpType, getTagOpType, getKeyOpType, isKeyOpType, getAnchorOpType, getAliasOpType, lengthOpType, notOpType:
 		return true
 	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
 		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
@@ -228,7 +228,7 @@ func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBind
 	if node.Kind == AliasNode {
 		source := active[node.Value]
 		e.events = append(e.events, keyAnchorEvent{node, source})
-		if node == e.value || (e.value.Kind == SequenceNode && len(e.value.Content) == 1 && node == e.value.Content[0]) {
+		if e.key.Value == "<<" && (node == e.value || (e.value.Kind == SequenceNode && len(e.value.Content) == 1 && node == e.value.Content[0])) {
 			e.mergeSource = source.node
 		}
 	} else {
@@ -244,11 +244,12 @@ func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBind
 type sortKeySpan struct{ start, end int }
 
 type sortKeyCache struct {
-	selected map[*CandidateNode]sortKeyOrder
-	roots    map[*CandidateNode]*CandidateNode
-	tokens   []*CandidateNode
-	spans    map[*CandidateNode]sortKeySpan
-	names    map[string]*sortKeyPositions
+	indexedTokens int
+	selected      map[*CandidateNode]sortKeyOrder
+	roots         map[*CandidateNode]*CandidateNode
+	tokens        []*CandidateNode
+	spans         map[*CandidateNode]sortKeySpan
+	names         map[string]*sortKeyPositions
 }
 
 type sortKeyPositions struct{ all, declarations []int }
@@ -256,19 +257,6 @@ type sortKeyPositions struct{ all, declarations []int }
 func (c *sortKeyCache) index(node *CandidateNode) {
 	start := len(c.tokens)
 	if node.Kind == AliasNode || node.Anchor != "" {
-		name := node.Anchor
-		if node.Kind == AliasNode {
-			name = node.Value
-		}
-		positions := c.names[name]
-		if positions == nil {
-			positions = &sortKeyPositions{}
-			c.names[name] = positions
-		}
-		positions.all = append(positions.all, start)
-		if node.Kind != AliasNode {
-			positions.declarations = append(positions.declarations, start)
-		}
 		c.tokens = append(c.tokens, node)
 	}
 	if node.CanVisitValues() {
@@ -281,7 +269,34 @@ func (c *sortKeyCache) index(node *CandidateNode) {
 	}
 }
 
+// An unbalanced subtree needs positions by name. Flat maps use emission order directly.
+func (c *sortKeyCache) ensurePositions() {
+	if c.names == nil {
+		c.names = make(map[string]*sortKeyPositions)
+	}
+	for pos := c.indexedTokens; pos < len(c.tokens); pos++ {
+		node := c.tokens[pos]
+		name := node.Anchor
+		if node.Kind == AliasNode {
+			name = node.Value
+		}
+		positions := c.names[name]
+		if positions == nil {
+			positions = &sortKeyPositions{}
+			c.names[name] = positions
+		}
+		positions.all = append(positions.all, pos)
+		if node.Kind != AliasNode {
+			positions.declarations = append(positions.declarations, pos)
+		}
+	}
+	c.indexedTokens = len(c.tokens)
+}
+
 func (c *sortKeyCache) entryTokens(e *sortKeyEntry, names map[string]bool, active map[string]sortKeyBinding) {
+	if len(names) > 0 {
+		c.ensurePositions()
+	}
 	for _, node := range [2]*CandidateNode{e.key, e.value} {
 		span := c.spans[node]
 		if names == nil {
@@ -362,7 +377,6 @@ func (c *sortKeyCache) indexIfNeeded(root *CandidateNode) {
 	}
 	if c.spans == nil {
 		c.spans = make(map[*CandidateNode]sortKeySpan)
-		c.names = make(map[string]*sortKeyPositions)
 	}
 	c.spans[root] = sortKeySpan{} // Remember even an anchor-free enclosing root.
 	c.index(root)
@@ -502,6 +516,7 @@ func isSortMergeKey(key *CandidateNode) bool {
 
 // Both merge modes can depend on the order of alias keys and differently
 // spelled merge tags. Legacy expansion can also depend on ordinary key positions.
+// A nil entries slice requests classification before local declarations are available.
 func mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrder {
 	order := alphabeticalKeyOrder
 	for i := 0; i < len(content); i += 2 {
