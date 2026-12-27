@@ -960,6 +960,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			})
 			for _, tc := range []struct{ name, predicate string }{
 				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},
+				{"regex", `anchor | test("^cfg$")`},
 				{"metadata", `di == 0 and line >= 0 and style == "flow"`},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
@@ -973,6 +974,22 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			b.Run("all-filtered", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[]"+filtered) })
 			b.Run("one-selected", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, "(.bundle, .refs[])"+filtered) })
 		})
+	}
+}
+
+func BenchmarkSortKeysSharedRecursiveSelection(b *testing.B) {
+	settings := "{z: &v value, a: *v"
+	for i := range 128 {
+		settings += fmt.Sprintf(", k%d: data", i)
+	}
+	settings += "}"
+	const expr = `.refs[].settings | sort_keys(..) | select(false)`
+	for _, tc := range []struct{ name, entry string }{
+		{"shared", "*bundle"},
+		{"distinct", "{settings: " + settings + "}"},
+	} {
+		source := "bundle: &bundle {settings: " + settings + "}\nrefs: [" + strings.Repeat(tc.entry+", ", 128) + "]"
+		b.Run(tc.name, func(b *testing.B) { benchmarkRecursiveKeySort(b, source, expr) })
 	}
 }
 

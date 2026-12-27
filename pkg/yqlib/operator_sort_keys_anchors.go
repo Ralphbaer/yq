@@ -40,12 +40,13 @@ func canReuseKeySorts(expr *ExpressionNode) bool {
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case valueOpType, keysOpType, selfReferenceOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
+	case valueOpType, keysOpType, selfReferenceOpType, emptyOpType, traversePathOpType, recursiveDescentOpType,
+		lengthOpType, notOpType,
 		getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
 		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
 		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
 		return true
-	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
+	case selectOpType, hasOpType, testOpType, equalsOpType, notEqualsOpType, compareOpType,
 		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
 		return canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS)
 	case stringInterpolationOpType:
@@ -66,16 +67,11 @@ const (
 	checkAnchorBindings
 )
 
-// Classify the order that can be decided from the mapping itself.
-func (c *sortKeyCache) localKeyOrder(node *CandidateNode) sortKeyOrder {
+func (c *sortKeyCache) keyOrderFor(node *CandidateNode) sortKeyOrder {
 	if keysInOrder(node.Content) {
 		return keepKeyOrder
 	}
-	return c.mergeKeyOrder(node.Content, nil)
-}
-
-func (c *sortKeyCache) keyOrderFor(node *CandidateNode) sortKeyOrder {
-	merge := c.localKeyOrder(node)
+	merge := c.mergeKeyOrder(node.Content, nil)
 	if merge == keepKeyOrder {
 		return keepKeyOrder
 	}
@@ -337,6 +333,7 @@ func (c *sortKeyCache) ensurePositions() {
 	c.indexedTokens = len(c.tokens)
 }
 
+// A nil filter records every token. An empty filter means no other pair shares a name.
 func (c *sortKeyCache) entryTokens(e *sortKeyEntry, names map[string]bool, active map[string]sortKeyBinding) {
 	if len(names) > 0 {
 		c.ensurePositions()
