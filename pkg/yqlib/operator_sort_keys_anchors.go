@@ -44,11 +44,15 @@ func canBatchKeySort(expr *ExpressionNode) bool {
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType, valueOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
+	case selfReferenceOpType, emptyOpType, traversePathOpType, lengthOpType, notOpType,
 		getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
 		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
 		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
 		return true
+	case valueOpType:
+		// The Go API can supply a live value. Copying its content or key can observe an earlier sort.
+		value := op.CandidateNode
+		return value != nil && value.Kind == ScalarNode && value.Key == nil && len(value.Content) == 0
 	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
 		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
 		return canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS)

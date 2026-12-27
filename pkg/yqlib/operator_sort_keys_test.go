@@ -126,6 +126,16 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`(.["<<"] alias = "base") | sort_keys(.)`, `keys | join(",")`, "z,y,<<,b",
 		},
 		{
+			"assigned merge alias resolves outside the selected map",
+			"empty: &e {}\nfull: &n {k: inherited}\nm: {k: explicit, <<: *e, z: last}",
+			`(.m["<<"] alias = "n") | sort_keys(.m)`, `.m.k`, "inherited",
+		},
+		{
+			"external merge source alongside local bindings",
+			"empty: &e {}\nfull: &n {k: inherited}\nm: {k: explicit, <<: *e, z: &mark last, a: *mark}",
+			`(.m["<<"] alias = "n") | sort_keys(.m)`, `.m.k`, "inherited",
+		},
+		{
 			"renamed merge alias with a nonempty in-memory target", renamedMerge,
 			`(.["<<"] alias = "empty") | sort_keys(.) | [(keys | join(",")), .k]`,
 			`join("/")`, "z,y,k,<<,b/supplied",
@@ -403,6 +413,47 @@ func TestSortKeysBeforeComparisonCopiesAKey(t *testing.T) {
 		got, err := evaluateSortExpression(expr, input)
 		if err != nil || strings.TrimSpace(got) != "a,ye" {
 			t.Fatalf("%s: got %q, want a,ye, error %v", tc.read, got, err)
+		}
+	}
+}
+
+func TestSortKeysWithALiveLibraryValue(t *testing.T) {
+	enableAnchorKeySort(t)
+	for _, readKey := range []bool{false, true} {
+		docs, err := ReadDocuments(strings.NewReader("z: first\na: second\n---\nc: 1\na: 2"), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := docs.Front().Value.(*CandidateNode)
+		literal := first
+		probe := "0 | .[] | key"
+		if readKey {
+			literal = createStringScalarNode("value")
+			literal.Key = first
+			probe = "0 | key | .[] | key"
+		}
+		expr, err := getExpressionParser().ParseExpression("sort_keys(select(has(" + probe + ")))")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bind the only literal to a live node, as callers of the Go API can do.
+		var bind func(*ExpressionNode)
+		bind = func(n *ExpressionNode) {
+			if n == nil {
+				return
+			}
+			if n.Operation.OperationType == valueOpType {
+				n.Operation = &Operation{OperationType: valueOpType, CandidateNode: literal}
+			}
+			bind(n.LHS)
+			bind(n.RHS)
+		}
+		bind(expr)
+		if _, err := NewDataTreeNavigator().GetMatchingNodes(Context{MatchingNodes: docs}, expr); err != nil {
+			t.Fatal(err)
+		}
+		if got := docs.Back().Value.(*CandidateNode).Content[0].Value; got != "a" {
+			t.Fatalf("%s: second map starts with %q, want a", probe, got)
 		}
 	}
 }
