@@ -51,7 +51,7 @@ func (o *CandidateNode) copyFromYamlNode(node *yaml.Node, anchorMap map[string]*
 
 	o.Tag = node.Tag
 	o.Value = node.Value
-	o.Anchor = node.Anchor
+	o.resetAnchor(node.Anchor)
 
 	if o.Anchor != "" {
 		anchorMap[o.Anchor] = o

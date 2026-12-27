@@ -3,8 +3,11 @@ package yqlib
 import (
 	"bufio"
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
+
+	yaml "go.yaml.in/yaml/v4"
 )
 
 var sortKeysOperatorScenarios = []expressionScenario{
@@ -281,6 +284,54 @@ var sortKeysOperatorScenarios = []expressionScenario{
 	},
 	{
 		skipDoc:     true,
+		description: "A usable alphabetical merge takes priority over an unused repeated name",
+		document:    "{b: [], a: []}",
+		document2:   "{a: [&x 11, &y first], b: [*x, &y second]}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(..) | to_yaml | from_yaml | .b[0] | explode(.)`,
+		expected:    []string{"D0, P[b 0], (!!int)::11\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A retained nested use precedes the next declaration in its own entry",
+		document:    "{y: {}, z: {}, a: placeholder}",
+		document2:   "{z: {d: &x first}, y: {ref: *x, d: &x second}, a: *x}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | [.y.ref, .a] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- first\n- second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A reference inside a recursively sorted entry precedes its local redefinition",
+		document:    "{y: {}, z: {}, a: placeholder}",
+		document2:   "{z: {d: &x first}, y: {ref: *x, d: &x second}, a: *x}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(..) | to_yaml | from_yaml | [.y.ref, .a] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- first\n- second\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A repaired name and a separate repeated name can both retain their bindings",
+		document:    "{c: 0, b: 0}",
+		document2:   "{a: [&x first, &y old], b: *x, c: [&x second, &y new]}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | .b | explode(.)`,
+		expected:    []string{"D0, P[b], (!!str)::first\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An alias inside a sequence precedes a declaration which shadows its source",
+		document:    "{d: 0, a: 0}",
+		document2:   "{a: &x one, f: *x, d: [*x, &x two]}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | [.d[0], .f] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- one\n- one\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A repaired constrained order can cross an unused repeated declaration",
+		document:    "{f: placeholder, e: placeholder, c: placeholder}",
+		document2:   "{e: [&y real, &x first], f: [*y, &x second], c: [*y]}",
+		expression:  `. as $item ireduce ({}; . * $item) | sort_keys(.) | to_yaml | from_yaml | [.c[0], .f[0]] | explode(.)`,
+		expected:    []string{"D0, P[], (!!seq)::- real\n- real\n"},
+	},
+	{
+		skipDoc:     true,
 		description: "Repeated sorting of a copied anchored map",
 		document:    "{a: &x {z: 2, b: 1}, y: *x}",
 		expression:  ". * {} | sort_keys(..) | sort_keys(..) | to_yaml | from_yaml | .y | explode(.)",
@@ -327,6 +378,31 @@ func TestSortKeysProgrammaticAnchors(t *testing.T) {
 	}
 }
 
+func TestSortKeysEquivalentScalarCopies(t *testing.T) {
+	for _, tt := range []struct{ name, original, replacement string }{
+		{"binary integer", "1", "0b1"},
+		{"big integer", "!!int 18446744073709551616", "!!int 0x10000000000000000"},
+		{"infinity", ".inf", ".Inf"}, {"NaN", ".nan", ".NaN"},
+		{"timestamp", "!!timestamp 2024-01-01T00:00:00Z", "!!timestamp 2023-12-31T19:00:00-05:00"},
+		{"binary", "!!binary YWJj", "!!binary |\n  YW\n  Jj"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			defs, err := readDocuments(strings.NewReader("src: &x "+tt.original+"\nuse: *x\n"), "input.yml", 0, NewYamlDecoder(ConfiguredYamlPreferences))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expression := `{"z": .src, "m": .use, "a": .src} | .z = (` + strconv.Quote(tt.replacement) + ` | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .z = "edited" | .m | explode(.)`
+			result, err := NewAllAtOnceEvaluator().EvaluateCandidateNodes(expression, defs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.Front().Value.(*CandidateNode).Value; got != "edited" {
+				t.Fatalf("edited declaration resolves to %q", got)
+			}
+		})
+	}
+}
+
 func TestSortKeysCopiedAliasSource(t *testing.T) {
 	for _, want := range []string{"first", "second"} {
 		t.Run(want, func(t *testing.T) {
@@ -348,6 +424,27 @@ func TestSortKeysCopiedAliasSource(t *testing.T) {
 				t.Fatalf("copied alias resolves to %q, want %q", actual, want)
 			}
 		})
+	}
+}
+
+func TestSortKeysNewDeclarationInCopiedNode(t *testing.T) {
+	first := createStringScalarNode("same")
+	first.Anchor = "x"
+	second := first.Copy()
+	err := second.UnmarshalYAML(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Anchor: "x", Value: "same"}, map[string]*CandidateNode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
+	root.AddKeyValueChild(createStringScalarNode("a"), first)
+	root.AddKeyValueChild(createStringScalarNode("z"), &CandidateNode{Kind: AliasNode, Value: "x", Alias: second})
+	root.AddKeyValueChild(createStringScalarNode("b"), second)
+	result, err := NewAllAtOnceEvaluator().EvaluateNodes(`sort_keys(.) | to_yaml | from_yaml | .a="first" | .b="second" | .z | explode(.)`, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Front().Value.(*CandidateNode).Value; got != "second" {
+		t.Fatalf("new declaration resolves to %q", got)
 	}
 }
 

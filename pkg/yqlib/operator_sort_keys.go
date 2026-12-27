@@ -35,20 +35,35 @@ func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *Exp
 			}
 		}
 		var documents sortKeyDocuments
+		ancestors := make(map[*CandidateNode]*CandidateNode)
+		var highest func(*CandidateNode) *CandidateNode
+		highest = func(n *CandidateNode) *CandidateNode {
+			if n == nil {
+				return nil
+			}
+			if top, ok := ancestors[n]; ok {
+				return top
+			}
+			top := highest(n.Parent)
+			if top == nil && targets[n] {
+				top = n
+			}
+			ancestors[n] = top
+			return top
+		}
+		if len(ordered) > 1 {
+			for _, node := range ordered {
+				highest(node)
+			}
+		}
 		for _, node := range ordered {
 			if !targets[node] {
 				continue
 			}
-			root := node
-			if len(targets) > 1 {
-				for parent := node.Parent; parent != nil; parent = parent.Parent {
-					if targets[parent] {
-						root = parent
-					}
-				}
+			if root := ancestors[node]; root != nil && targets[root] {
+				sortAnchoredKeys(root, targets, plan, &documents)
 			}
-			sortAnchoredKeys(root, targets, plan, &documents)
-			// A copied node can retain a parent that no longer contains it.
+			// A detached copy can retain a parent that no longer contains it.
 			if targets[node] {
 				sortAnchoredKeys(node, targets, plan, &documents)
 			}
@@ -112,16 +127,19 @@ func (p mapKeyPairs) Swap(i, j int) {
 type sortKeyPlan map[*CandidateNode][]*CandidateNode
 
 func (p sortKeyPlan) sortPlainKeys(node *CandidateNode) {
-	if !sort.IsSorted(mapKeyPairs(node.Content)) {
-		p[node] = alphabeticalKeyContent(node.Content)
+	if _, planned := p[node]; planned {
+		return
+	}
+	if content, changed := alphabeticalKeyContent(node.Content); changed {
+		p[node] = content
 	}
 }
 
-func alphabeticalKeyContent(content []*CandidateNode) []*CandidateNode {
+func alphabeticalKeyContent(content []*CandidateNode) ([]*CandidateNode, bool) {
 	if sort.IsSorted(mapKeyPairs(content)) {
-		return content
+		return content, false
 	}
 	sorted := slices.Clone(content)
 	sort.Stable(mapKeyPairs(sorted))
-	return sorted
+	return sorted, true
 }

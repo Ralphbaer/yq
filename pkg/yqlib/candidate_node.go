@@ -156,9 +156,13 @@ func (n *CandidateNode) anchorOrigin() weak.Pointer[CandidateNode] {
 
 func (n *CandidateNode) setAnchor(name string) {
 	if n.Anchor != name {
-		n.copiedAnchor = weak.Pointer[CandidateNode]{}
-		n.Anchor = name
+		n.resetAnchor(name)
 	}
+}
+
+func (n *CandidateNode) resetAnchor(name string) {
+	n.copiedAnchor = weak.Pointer[CandidateNode]{}
+	n.Anchor = name
 }
 
 func (n *CandidateNode) CreateChild() *CandidateNode {

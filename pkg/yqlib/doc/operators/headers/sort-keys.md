@@ -12,7 +12,7 @@ diff file1.yml file2.yml
 
 When alphabetical order would change which anchor an alias uses, `sort_keys` keeps the definition ahead of its uses. If a name is reused, the definition visible to a later document in the stream keeps its place relative to the other definitions. When a merge copies a declaration and its alias from an earlier document, the alias uses the copy in the merged result. This also applies when the expression emits the source document alongside the merge.
 
-To merge files that replace anchor definitions, expand each input with `explode(.)` before merging. For strictly alphabetical JSON, use `explode(.) | sort_keys(..)`. To order a map with string keys alphabetically without checking anchors, use `sort_by(key)`.
+If the unsorted merge already fails to preserve its aliases on a YAML round trip, expand each input with `explode(.)` before merging. For strictly alphabetical JSON, use `explode(.) | sort_keys(..)`. To order scalar keys by their string spelling without checking anchors, use `sort_by(key | to_string)`.
 
 For more advanced sorting, you can use the [sort_by](https://mikefarah.gitbook.io/yq/operators/sort) function on a map, and give it a custom function like `sort_by(key | downcase)`.
 
