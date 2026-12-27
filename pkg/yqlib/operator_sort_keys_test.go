@@ -105,6 +105,18 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
 		},
 		{
+			"assigned merge alias to a local empty map", "z: &base {}\ny: 1\n<<: null\nb: 2",
+			`(.["<<"] alias = "base") | sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
+		},
+		{
+			"assigned alias in a single-source merge sequence", "z: &base {}\ny: 1\n<<: [null]\nb: 2",
+			`(.["<<"][0] alias = "base") | sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
+		},
+		{
+			"assigned merge alias to a local nonempty map", "z: &base {v: 1}\ny: 1\n<<: null\nb: 2",
+			`(.["<<"] alias = "base") | sort_keys(.)`, `keys | join(",")`, "z,y,<<,b",
+		},
+		{
 			"alias key in a merge source", "hold: &k v\nb: &s {*k : fromBase}\nv: explicit\n<<: *s\na: *s",
 			`sort_keys(.)`, `explode(.) | .v`, "fromBase",
 		},

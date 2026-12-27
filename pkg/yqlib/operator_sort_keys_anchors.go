@@ -521,7 +521,8 @@ func mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrde
 			source = source.Content[0]
 		}
 		if source.Kind == AliasNode {
-			if source.Alias == nil || len(source.Alias.Content) != 0 {
+			// Assigned aliases may have only a name. Resolve that name in the local event stream below.
+			if source.Alias != nil && len(source.Alias.Content) != 0 {
 				return keepKeyOrder
 			}
 			if entries == nil {
