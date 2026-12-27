@@ -43,7 +43,7 @@ type sortKeyScan struct {
 	misplaced map[string]bool
 }
 
-func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan sortKeyPlan, documents *sortKeyDocuments) {
+func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan sortKeyPlan, documents *sortKeyDocuments, repairOnly bool) {
 	scan := sortKeyScan{targets: targets, anchors: make(map[string][]sortKeyEvent)}
 	scan.collect(root, nil)
 	if len(scan.maps) == 0 {
@@ -61,6 +61,12 @@ func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan
 	scan.last = make(map[string]*CandidateNode)
 	for _, name := range scan.names {
 		scan.orderUses(root, name, alphabetical, final[name], positions, documents)
+	}
+	if repairOnly && scan.preserves(sortKeyBindings(root, nil, nil)) {
+		for _, m := range scan.maps {
+			delete(plan, m.node)
+		}
+		return
 	}
 	if scan.preserves(alphabetical, final) {
 		return
@@ -206,6 +212,8 @@ func (s *sortKeyScan) orderUses(root *CandidateNode, name string, after map[*Can
 		// A merge can place a copied use before its definition. Keep the
 		// visible declaration when it agrees with the source. Otherwise a
 		// unique retained copy, or the old alphabetical order, can identify it.
+		// A name-only use before the first declaration can instead refer to an
+		// earlier output document, regardless of its input file or document index.
 		if source != nil && source.Anchor == name && (current == nil || !s.matches(current.node, source)) {
 			local := defs[alpha]
 			if alpha == nil || !s.matches(alpha, source) {
@@ -219,11 +227,6 @@ func (s *sortKeyScan) orderUses(root *CandidateNode, name string, after map[*Can
 				def = nil
 			} else if local != nil {
 				def = local
-			}
-		} else if current == nil && source == nil && definitionCount == 1 && root.GetDocument() == 0 {
-			// A name-only alias in a later document can refer to the preceding stream.
-			if prior, _, _ := docs.boundary(root, name); prior == nil {
-				def = first
 			}
 		}
 		e.bound = def

@@ -3,6 +3,8 @@ package yqlib
 import (
 	"bufio"
 	"bytes"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,8 +142,15 @@ var sortKeysOperatorScenarios = []expressionScenario{
 	},
 	{
 		skipDoc:     true,
-		description: "A newly assigned alias can precede its definition",
+		description: "Sorting keeps a name-only alias ahead of a later redefinition",
 		document:    `{a: placeholder, z: &x real}`,
+		expression:  `(.a alias = "x") | sort_keys(.)`,
+		expected:    []string{"D0, P[], (!!map)::{a: *x, z: &x real}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A newly assigned alias retains its preceding local declaration",
+		document:    `{z: &x real, a: placeholder}`,
 		expression:  `(.a alias = "x") | sort_keys(.) | to_yaml | from_yaml | .a | explode(.)`,
 		expected:    []string{"D0, P[a], (!!str)::real\n"},
 	},
@@ -467,17 +476,57 @@ func TestSortKeysOperatorScenarios(t *testing.T) {
 func TestSortKeysReversedSiblings(t *testing.T) {
 	const input = "[{left: {z: 0, a: 0}, right: {z: 0, a: 0}}, {left: {a: &x one, z: &x two}, right: {a: *x, z: &x three}}]"
 	for _, selector := range []string{
-		`(.right, .left) | sort_keys(..) | select(key == "left") | parent`,
-		`(.right, .left) | sort_keys(select(.)) | select(key == "left") | parent`,
-		`(.right, .left) | sort_keys(select(kind == "map")) | select(key == "left") | parent`,
+		`..`, `select(.)`, `select(kind == "map")`, `select(kind == "map" and true)`,
+		`select(has("z"))`, `select(length > 0)`, `select(keys | length == 2)`,
+		`select((key == "left") or (key == "right"))`, `select(.a != null)`,
 	} {
 		t.Run(selector, func(t *testing.T) {
 			testScenario(t, &expressionScenario{
 				document:   input,
-				expression: `.[0] * .[1] | ` + selector + ` | to_yaml | from_yaml | .right.a | explode(.)`,
+				expression: `.[0] * .[1] | (.right, .left) | sort_keys(` + selector + `) | select(key == "left") | parent | to_yaml | from_yaml | .right.a | explode(.)`,
 				expected:   []string{"D0, P[0 right a], (!!str)::two\n"},
 			})
 		})
+	}
+}
+
+func TestSortKeysSelectorEditsEarlierMap(t *testing.T) {
+	const input = `[{extra: {z: 0, a: 0, b: 0}, left: {z: 0, a: 0}, right: {z: 0, a: 0}}, {extra: {z: &n one, a: &k two, b: 0}, left: {a: &x one, z: &x two}, right: {a: *x, z: &x three}}]`
+	for _, tt := range []struct{ change, want string }{
+		{`parent.extra |= (to_entries | reverse | from_entries)`, "z,two"},
+		{`(parent.extra.a | key) = "zz"`, "zz,two"},
+	} {
+		expression := `.[0] * .[1] | (.extra, .right, .left) |
+			sort_keys(select(key != "left"), (select(key == "left") | (` + tt.change + `))) |
+			select(key == "left") | parent | to_yaml | from_yaml | [(.extra | keys | .[0]), (.right.a | explode(.))] | join(",")`
+		got, err := NewStringEvaluator().Evaluate(expression, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(got) != tt.want {
+			t.Errorf("%s: first edited key and sibling alias resolved to %q, want %q", tt.change, got, tt.want)
+		}
+	}
+}
+
+func TestSortKeysSelectorFollowingAlias(t *testing.T) {
+	const input = "base: &base {ready: false}\nleft: &left {ready: true, <<: *base, probe: {ready: true}, z: 1, a: 0}\nright: {probe: *left, z: 2, a: 0}"
+	const expression = `(.left, .right) | sort_keys(select(.probe.ready)) | select(key == "left") | parent | .right | keys | .[0]`
+	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
+	for _, spec := range []bool{false, true} {
+		ConfiguredYamlPreferences.FixMergeAnchorToSpec = spec
+		docs, err := readDocuments(strings.NewReader(input), "input.yml", 0, NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		results, err := NewAllAtOnceEvaluator().EvaluateCandidateNodes(expression, docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := results.Front().Value.(*CandidateNode).Value; got != "a" {
+			t.Fatalf("merge spec %v: first key of right was %q", spec, got)
+		}
 	}
 }
 
@@ -652,6 +701,31 @@ func TestSortKeysStreamBindings(t *testing.T) {
 	}
 }
 
+func TestSortKeysFileBindings(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{filepath.Join(dir, "first.yml"), filepath.Join(dir, "second.yml")}
+	for i, input := range []string{"first: &x earlier\n", "a: placeholder\nz: &x local\n"} {
+		if err := os.WriteFile(files[i], []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	InitExpressionParser()
+	for _, evaluate := range []func(string, []string, Printer, Decoder) error{NewStreamEvaluator().EvaluateFiles, NewAllAtOnceEvaluator().EvaluateFiles} {
+		var output bytes.Buffer
+		printer := NewSimpleYamlPrinter(bufio.NewWriter(&output), true, 2, true)
+		if err := evaluate(`(select(fi == 1).a alias = "x") | sort_keys(.)`, files, printer, NewYamlDecoder(ConfiguredYamlPreferences)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewStringEvaluator().Evaluate(`select(di == 1) | .a | explode(.)`, output.String(), NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(got) != "earlier" {
+			t.Fatalf("file reference resolves to %q after reparsing", got)
+		}
+	}
+}
+
 func TestSortKeysMergedStreamCopy(t *testing.T) {
 	evaluate := func(input, expression string) string {
 		t.Helper()
@@ -686,6 +760,13 @@ func TestSortKeysMergedStreamCopy(t *testing.T) {
 	got = evaluate(combined, `(select(di==0).outer="outside") | (select(di==1).map.z="inside") | select(di==1) | .map.a | explode(.)`)
 	if strings.TrimSpace(got) != "outside" {
 		t.Fatalf("attached map lost a preceding stream reference: %q", got)
+	}
+
+	input = "a: placeholder\nz: &x second\n---\nearlier: &x first\n"
+	combined = evaluate(input, `select(di == 1), (select(di == 0) | (.a alias = "x") | sort_keys(.))`)
+	got = evaluate(combined, `select(di == 1) | .a | explode(.)`)
+	if strings.TrimSpace(got) != "first" {
+		t.Fatalf("reordering input documents changed the preceding declaration: %q", got)
 	}
 }
 

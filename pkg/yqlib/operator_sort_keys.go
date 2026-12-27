@@ -9,51 +9,123 @@ import (
 
 func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
 	if expressionNode.RHS == nil || expressionNode.RHS.Operation.OperationType == selfReferenceOpType {
-		sortSelectedKeyMaps(context.MatchingNodes)
+		sortSelectedKeyMaps(context.MatchingNodes, false)
 		return context, nil
 	}
-	var selected *list.List
-	if context.MatchingNodes.Len() > 1 && localSortKeySelector(expressionNode.RHS) {
-		selected = list.New()
-	}
+	multiple := context.MatchingNodes.Len() > 1
+	batch := multiple && canBatchSortKeySelector(expressionNode.RHS, context.MatchingNodes)
+	selected := list.New()
+	var sorted []sortedKeySelection
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		candidate := el.Value.(*CandidateNode)
 		rhs, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(candidate), expressionNode.RHS)
 		if err != nil {
 			return Context{}, err
 		}
-		if selected == nil {
-			sortSelectedKeyMaps(rhs.MatchingNodes)
-		} else {
+		if batch {
 			selected.PushBackList(rhs.MatchingNodes)
+			continue
+		}
+		anchored := sortSelectedKeyMaps(rhs.MatchingNodes, false)
+		if multiple {
+			for _, node := range anchored {
+				sorted = append(sorted, rememberKeyOrder(node))
+			}
 		}
 	}
-	if selected != nil {
-		sortSelectedKeyMaps(selected)
+	if batch {
+		sortSelectedKeyMaps(selected, false)
+	} else if len(sorted) > 1 {
+		// A selector can inspect or edit an earlier match. Keep its edits, and
+		// revisit unchanged maps only if their combined output lost a binding.
+		for _, match := range sorted {
+			if match.unchanged() {
+				selected.PushBack(match.node)
+			}
+		}
+		if selected.Len() > 1 {
+			sortSelectedKeyMaps(selected, true)
+		}
 	}
 	return context, nil
 }
 
-// Paths and local filters can select siblings for a single plan. Other
-// expressions may edit a node or inspect the result of an earlier sibling sort.
-func localSortKeySelector(n *ExpressionNode) bool {
-	if n == nil {
-		return true
+type sortedKeyPair struct {
+	key, value *CandidateNode
+	spelling   string
+}
+
+type sortedKeySelection struct {
+	node  *CandidateNode
+	pairs []sortedKeyPair
+}
+
+func rememberKeyOrder(node *CandidateNode) sortedKeySelection {
+	pairs := make([]sortedKeyPair, len(node.Content)/2)
+	for i := range pairs {
+		key := node.Content[2*i]
+		pairs[i] = sortedKeyPair{key, node.Content[2*i+1], key.Value}
 	}
+	return sortedKeySelection{node, pairs}
+}
+
+func (s sortedKeySelection) unchanged() bool {
+	content := s.node.Content
+	if len(content) != 2*len(s.pairs) {
+		return false
+	}
+	for i, pair := range s.pairs {
+		if content[2*i] != pair.key || content[2*i+1] != pair.value || pair.key.Value != pair.spelling {
+			return false
+		}
+	}
+	return true
+}
+
+// Structural selections and metadata filters do not depend on the order of
+// a previous match. A path through an alias or a YAML merge can observe it.
+func canBatchSortKeySelector(n *ExpressionNode, inputs *list.List) bool {
 	switch n.Operation.OperationType {
-	case selfReferenceOpType, recursiveDescentOpType, traversePathOpType,
-		getTagOpType, getKindOpType, getKeyOpType, valueOpType:
+	case recursiveDescentOpType:
 		return true
-	case stringInterpolationOpType:
-		return !strings.Contains(n.Operation.StringValue, `\(`)
-	case pipeOpType, shortPipeOpType, selectOpType, equalsOpType, notEqualsOpType:
-		return localSortKeySelector(n.LHS) && localSortKeySelector(n.RHS)
+	case selectOpType:
+		return orderIndependentSortPredicate(n.RHS)
+	case traversePathOpType:
+		for el := inputs.Front(); el != nil; el = el.Next() {
+			node := el.Value.(*CandidateNode)
+			if node.Kind != MappingNode {
+				return false
+			}
+			for i := 0; i < len(node.Content); i += 2 {
+				if node.Content[i].Tag == "!!merge" {
+					return false
+				}
+			}
+		}
+		return true
 	default:
 		return false
 	}
 }
 
-func sortSelectedKeyMaps(nodes *list.List) {
+func orderIndependentSortPredicate(n *ExpressionNode) bool {
+	if n == nil {
+		return true
+	}
+	switch n.Operation.OperationType {
+	case selfReferenceOpType, getTagOpType, getKindOpType, getKeyOpType, keysOpType, lengthOpType, valueOpType:
+		return true
+	case stringInterpolationOpType:
+		return !strings.Contains(n.Operation.StringValue, `\(`)
+	case pipeOpType, shortPipeOpType, hasOpType, selectOpType, equalsOpType, notEqualsOpType,
+		andOpType, orOpType, notOpType, compareOpType:
+		return orderIndependentSortPredicate(n.LHS) && orderIndependentSortPredicate(n.RHS)
+	default:
+		return false
+	}
+}
+
+func sortSelectedKeyMaps(nodes *list.List, repairOnly bool) []*CandidateNode {
 	targets := make(map[*CandidateNode]bool)
 	var presence map[*CandidateNode]bool
 	if nodes.Len() > 1 {
@@ -72,23 +144,24 @@ func sortSelectedKeyMaps(nodes *list.List) {
 		if mayHaveKeyDependencies(node.Content, presence) {
 			targets[node] = true
 			ordered = append(ordered, node)
-		} else {
+		} else if !repairOnly {
 			plan.sortPlainKeys(node)
 		}
 	}
 	var documents sortKeyDocuments
 	for _, root := range sortKeySelectionRoots(ordered, targets) {
-		sortAnchoredKeys(root, targets, plan, &documents)
+		sortAnchoredKeys(root, targets, plan, &documents, repairOnly)
 	}
 	// A detached copy can point to a parent that no longer contains it.
 	for _, node := range ordered {
 		if targets[node] {
-			sortAnchoredKeys(node, targets, plan, &documents)
+			sortAnchoredKeys(node, targets, plan, &documents, repairOnly)
 		}
 	}
 	for node, content := range plan {
 		node.Content = content
 	}
+	return ordered
 }
 
 // Plan siblings together at their lowest common ancestor: sorting one sibling
