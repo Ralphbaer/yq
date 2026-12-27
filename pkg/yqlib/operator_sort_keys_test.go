@@ -59,6 +59,7 @@ func enableAnchorKeySort(t testing.TB) {
 // Reopen the emitted YAML so assertions follow the declaration a reader sees.
 func TestSortKeysAnchorBindings(t *testing.T) {
 	enableAnchorKeySort(t)
+	const renamedMerge = "z: &empty {}\ny: &full {k: supplied}\nk: explicit\n<<: *full\nb: 2"
 	for _, tt := range []struct{ name, input, sort, probe, want string }{
 		{
 			"issue 943", "c: &c 0\na: *c\nb: 2",
@@ -115,6 +116,16 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 		{
 			"assigned merge alias to a local nonempty map", "z: &base {v: 1}\ny: 1\n<<: null\nb: 2",
 			`(.["<<"] alias = "base") | sort_keys(.)`, `keys | join(",")`, "z,y,<<,b",
+		},
+		{
+			"renamed merge alias with a nonempty in-memory target", renamedMerge,
+			`(.["<<"] alias = "empty") | sort_keys(.) | [(keys | join(",")), .k]`,
+			`join("/")`, "z,y,k,<<,b/supplied",
+		},
+		{
+			"renamed merge alias reopened before sorting", renamedMerge,
+			`(.["<<"] alias = "empty") | to_yaml | from_yaml | sort_keys(.) | [(keys | join(",")), .k]`,
+			`join("/")`, "b,k,y,z,<</explicit",
 		},
 		{
 			"alias key in a merge source", "hold: &k v\nb: &s {*k : fromBase}\nv: explicit\n<<: *s\na: *s",
@@ -363,6 +374,18 @@ func TestSortKeysChainedFieldPaths(t *testing.T) {
 	}
 }
 
+func TestSortKeysBeforeMapIteration(t *testing.T) {
+	enableAnchorKeySort(t)
+	const input = "left: &shared {z: &x first, a: *x, b: 2}\nright: {order: *shared, b: true, a: true}"
+	for _, lookup := range []string{`.order[]`, `.order["*"]`} {
+		expr := `(.left, .right) | sort_keys(select(has("z") or has(` + lookup + ` | key))) | select(key == "right") | keys | join(",")`
+		got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil || strings.TrimSpace(got) != "a,b,order" {
+			t.Fatalf("%s: got %q, want a,b,order, error %v", lookup, got, err)
+		}
+	}
+}
+
 func TestSortKeysBeforeAndAfterArrayPadding(t *testing.T) {
 	enableAnchorKeySort(t)
 	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
@@ -561,9 +584,11 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 func BenchmarkSortKeysArrayIndex(b *testing.B) {
 	for _, depth := range []int{64, 256, 512} {
 		input := strings.Repeat("{z: &v 1, a: *v, items: [", depth) + "{}" + strings.Repeat("]}", depth)
-		b.Run(strconv.Itoa(depth), func(b *testing.B) {
-			benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.items[0]) | select(false)`)
-		})
+		for _, target := range []string{".items[0]", ".items[]", "(.items[0], .items[0])"} {
+			b.Run(strconv.Itoa(depth)+"/"+target, func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(`+target+`) | select(false)`)
+			})
+		}
 	}
 }
 
@@ -651,7 +676,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			for i := range 512 {
 				fmt.Fprintf(&source, ", k%d: free", i)
 			}
-			source.WriteString("}}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
+			source.WriteString("}, metadata: {z: &m info, a: *m}}\nrefs: [" + strings.Repeat("*bundle, ", count) + "]")
 			input := source.String()
 			b.Run("direct", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(.)") })
 			b.Run("bracket", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, `.refs[] | sort_keys(.["settings"])`) })
@@ -662,6 +687,9 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 					benchmarkRecursiveKeySort(b, input, ".refs[].settings | sort_keys(select("+tc.predicate+")) | select(false)")
 				})
 			}
+			b.Run("two-fields", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, ".refs[] | sort_keys(.settings, .metadata) | select(false)")
+			})
 			const filtered = ` | sort_keys(select(kind == "map") | .settings.enabled["target"]) | select(false)`
 			b.Run("all-filtered", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, ".refs[]"+filtered) })
 			b.Run("one-selected", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, "(.bundle, .refs[])"+filtered) })

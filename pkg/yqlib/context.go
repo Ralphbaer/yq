@@ -15,8 +15,8 @@ type Context struct {
 	arrayPadding   *arrayPaddingBudget   // limits padding across a whole file or evaluation
 	aliasExpansion *aliasExpansionBudget // limits alias expansion across a whole evaluation
 
-	// Read-only indexing can convert a null or grow a sequence.
-	beforeTraversalChange func()
+	// Finish earlier sorts before a lookup observes key order or mutates a receiver.
+	flushPendingKeySort func()
 }
 
 // newEvaluationContext starts a new evaluation, with its own totals for the limits on resource use.

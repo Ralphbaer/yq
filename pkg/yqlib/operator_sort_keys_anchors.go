@@ -18,7 +18,7 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	selection := context
 	canGroup := context.MatchingNodes.Len() > 1 && canBatchKeySort(selector)
 	if canGroup {
-		selection.beforeTraversalChange = batch.flush
+		selection.flushPendingKeySort = batch.flush
 	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
@@ -36,31 +36,25 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	return context, nil
 }
 
-// Exact lookups and these predicates cannot observe mapping order. The navigator
-// finishes earlier sorts if a lookup actually changes a null or grows a sequence.
+// These selectors depend on values or node metadata. The navigator finishes
+// earlier sorts before a lookup reads keys in order or changes a receiver.
 func canBatchKeySort(expr *ExpressionNode) bool {
 	if expr == nil {
 		return true
 	}
 	op := expr.Operation
 	switch op.OperationType {
-	case selfReferenceOpType, valueOpType, getKindOpType, getTagOpType, lengthOpType, notOpType:
+	case selfReferenceOpType, valueOpType, emptyOpType, traversePathOpType,
+		getKindOpType, getTagOpType, getKeyOpType, isKeyOpType, lengthOpType, notOpType:
 		return true
 	case selectOpType, hasOpType, equalsOpType, notEqualsOpType, compareOpType,
-		andOpType, orOpType, alternativeOpType, pipeOpType, shortPipeOpType:
+		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
 		return canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS)
 	case stringInterpolationOpType:
 		return !strings.Contains(op.StringValue, `\(`)
-	case traversePathOpType:
-		return !strings.ContainsAny(op.StringValue, "*?")
 	case traverseArrayOpType:
-		if expr.RHS == nil || expr.RHS.Operation.OperationType != collectOpType || expr.RHS.RHS == nil {
-			return false
-		}
-		key := expr.RHS.RHS.Operation
-		isInteger := key.OperationType == valueOpType && key.CandidateNode != nil && key.CandidateNode.Tag == "!!int"
-		isText := key.OperationType == stringInterpolationOpType && !strings.ContainsAny(key.StringValue, `\*?`)
-		return (isInteger || isText) && canBatchKeySort(expr.LHS)
+		return expr.RHS != nil && expr.RHS.Operation.OperationType == collectOpType &&
+			canBatchKeySort(expr.LHS) && canBatchKeySort(expr.RHS.RHS)
 	default:
 		return false
 	}

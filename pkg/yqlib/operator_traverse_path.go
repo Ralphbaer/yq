@@ -3,6 +3,7 @@ package yqlib
 import (
 	"container/list"
 	"fmt"
+	"strings"
 
 	"github.com/elliotchance/orderedmap"
 )
@@ -158,8 +159,8 @@ func traverseArrayIndices(context Context, matchingNode *CandidateNode, indicesT
 	if matchingNode.Tag == "!!null" {
 		log.Debugf("OperatorArrayTraverse got a null - turning it into an empty array")
 		// auto vivification
-		if context.beforeTraversalChange != nil {
-			context.beforeTraversalChange()
+		if context.flushPendingKeySort != nil {
+			context.flushPendingKeySort()
 		}
 		matchingNode.Tag = ""
 		matchingNode.Kind = SequenceNode
@@ -225,8 +226,8 @@ func traverseArrayWithIndices(context Context, node *CandidateNode, indices []*C
 		if err := checkArrayPadding(context, index, contentLength); err != nil {
 			return nil, err
 		}
-		if contentLength <= index && context.beforeTraversalChange != nil {
-			context.beforeTraversalChange()
+		if contentLength <= index && context.flushPendingKeySort != nil {
+			context.flushPendingKeySort()
 		}
 		for contentLength <= index {
 			if contentLength == 0 {
@@ -261,6 +262,9 @@ func keyMatches(key *CandidateNode, wantedKey string, exactKeyMatch bool) bool {
 }
 
 func traverseMap(context Context, matchingNode *CandidateNode, keyNode *CandidateNode, prefs traversePreferences, splat bool) (*list.List, error) {
+	if context.flushPendingKeySort != nil && (splat || (!prefs.ExactKeyMatch && strings.ContainsAny(keyNode.Value, "*?"))) {
+		context.flushPendingKeySort()
+	}
 	var newMatches = orderedmap.NewOrderedMap()
 	doTraverseMap(newMatches, matchingNode, keyNode.Value, prefs, splat)
 
