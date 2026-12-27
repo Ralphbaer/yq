@@ -333,6 +333,24 @@ func TestSortKeysIndexGrowthStaysWithinBudget(t *testing.T) {
 	}
 }
 
+func TestSortKeysRemembersAnchorFreeSubtreesUntilMutation(t *testing.T) {
+	docs, err := ReadDocuments(strings.NewReader("{z: [plain], marker: &a value, tail: [one, two]}"), NewYamlDecoder(ConfiguredYamlPreferences))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := docs.Front().Value.(*CandidateNode).Content[1]
+	var batch sortMapBatch
+	batch.add(docs)
+	batch.flushForRead()
+	if hasAnchors, found := batch.cache.anchorPresence[plain]; !found || hasAnchors {
+		t.Fatal("the read discarded the known anchor-free subtree")
+	}
+	batch.flush()
+	if batch.cache.anchorPresence != nil {
+		t.Fatal("a mutation retained stale anchor information")
+	}
+}
+
 func TestSortKeysModes(t *testing.T) {
 	for _, tc := range []struct{ name, input, expression, preserved, alphabetical string }{
 		{

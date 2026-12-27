@@ -82,12 +82,15 @@ func (c *sortKeyCache) localKeyOrder(node *CandidateNode) sortKeyOrder {
 	return c.mergeKeyOrder(node.Content, nil)
 }
 
-func (c *sortKeyCache) keyOrderFor(node *CandidateNode, presence map[*CandidateNode]bool) sortKeyOrder {
+func (c *sortKeyCache) keyOrderFor(node *CandidateNode) sortKeyOrder {
 	merge := c.localKeyOrder(node)
 	if merge == keepKeyOrder {
 		return keepKeyOrder
 	}
-	if multiplePairsHaveAnchors(node.Content, presence) {
+	if c.anchorPresence == nil && (c.selected != nil || c.extendOnOverlap) {
+		c.anchorPresence = make(map[*CandidateNode]bool)
+	}
+	if multiplePairsHaveAnchors(node.Content, c.anchorPresence) {
 		return checkAnchorBindings
 	}
 	if merge == checkAnchorBindings {
@@ -182,15 +185,14 @@ func (b *sortMapBatch) sortPending() {
 	cache.roots = nil
 	if cache.selected != nil {
 		cache.roots = make(map[*CandidateNode]*CandidateNode)
-		presence := make(map[*CandidateNode]bool)
 		for _, node := range b.maps {
-			cache.selected[node] = cache.keyOrderFor(node, presence)
+			cache.selected[node] = cache.keyOrderFor(node)
 		}
 	}
 	for _, node := range b.maps {
 		order := cache.selected[node]
 		if cache.selected == nil {
-			order = cache.keyOrderFor(node, nil)
+			order = cache.keyOrderFor(node)
 		}
 		if order != keepKeyOrder {
 			cache.sortMap(node, order == checkAnchorBindings)
@@ -316,6 +318,7 @@ type sortKeyCache struct {
 	fixMergeAnchorToSpec bool
 	extendOnOverlap      bool
 	indexedTokens        int
+	anchorPresence       map[*CandidateNode]bool
 	selected             map[*CandidateNode]sortKeyOrder
 	roots                map[*CandidateNode]*CandidateNode
 	tokens               []*CandidateNode
