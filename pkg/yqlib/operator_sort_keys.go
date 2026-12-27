@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"slices"
 	"sort"
+	"strings"
 )
 
 func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
@@ -11,15 +12,45 @@ func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *Exp
 		sortSelectedKeyMaps(context.MatchingNodes)
 		return context, nil
 	}
+	var selected *list.List
+	if context.MatchingNodes.Len() > 1 && localSortKeySelector(expressionNode.RHS) {
+		selected = list.New()
+	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		candidate := el.Value.(*CandidateNode)
 		rhs, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(candidate), expressionNode.RHS)
 		if err != nil {
 			return Context{}, err
 		}
-		sortSelectedKeyMaps(rhs.MatchingNodes)
+		if selected == nil {
+			sortSelectedKeyMaps(rhs.MatchingNodes)
+		} else {
+			selected.PushBackList(rhs.MatchingNodes)
+		}
+	}
+	if selected != nil {
+		sortSelectedKeyMaps(selected)
 	}
 	return context, nil
+}
+
+// Paths and local filters can select siblings for a single plan. Other
+// expressions may edit a node or inspect the result of an earlier sibling sort.
+func localSortKeySelector(n *ExpressionNode) bool {
+	if n == nil {
+		return true
+	}
+	switch n.Operation.OperationType {
+	case selfReferenceOpType, recursiveDescentOpType, traversePathOpType,
+		getTagOpType, getKindOpType, getKeyOpType, valueOpType:
+		return true
+	case stringInterpolationOpType:
+		return !strings.Contains(n.Operation.StringValue, `\(`)
+	case pipeOpType, shortPipeOpType, selectOpType, equalsOpType, notEqualsOpType:
+		return localSortKeySelector(n.LHS) && localSortKeySelector(n.RHS)
+	default:
+		return false
+	}
 }
 
 func sortSelectedKeyMaps(nodes *list.List) {

@@ -281,6 +281,13 @@ var sortKeysOperatorScenarios = []expressionScenario{
 	},
 	{
 		skipDoc:     true,
+		description: "A selector reading a previous sibling observes its sorted keys",
+		document:    "{l: {z: 1, a: 0}, r: {z: 2, a: 0}}",
+		expression:  `(.l, .r) | sort_keys(select((key == "l") or (parent.l | keys | .[0] == "a"))) | select(key == "l") | parent`,
+		expected:    []string{"D0, P[], (!!map)::{l: {a: 0, z: 1}, r: {a: 0, z: 2}}\n"},
+	},
+	{
+		skipDoc:     true,
 		description: "A legacy YAML octal spelling unequal to its source preserves the source",
 		document:    "src: &x 10\nuse: *x",
 		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("010" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.)`,
@@ -295,6 +302,13 @@ var sortKeysOperatorScenarios = []expressionScenario{
 	},
 	{
 		skipDoc:     true,
+		description: "An edited copy with a negative zero keeps its separate declaration",
+		document:    "src: &x 0.0\nuse: *x",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("-0.0" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.)`,
+		expected:    []string{"D0, P[m], (!!float)::0.0\n"},
+	},
+	{
+		skipDoc:     true,
 		description: "A copied timestamp preserves fractional digits beyond nanosecond precision",
 		document:    "src: &x !!timestamp 2024-01-02T03:04:05.1234567891Z\nuse: *x",
 		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("!!timestamp 2024-01-02T03:04:05.1234567899Z" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.) | to_string`,
@@ -306,6 +320,13 @@ var sortKeysOperatorScenarios = []expressionScenario{
 		document:    "{src: &x !Ref blue, use: *x}",
 		expression:  `{"z": .src, "m": .use, "a": .src} | .z = "green" | sort_keys(.) | to_yaml | from_yaml | .m | explode(.) | to_string`,
 		expected:    []string{"D0, P[m], (!!str)::blue\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An attached sequence containing sibling maps inherits the outer declaration",
+		document:    "outer: &x old\nmaps: [{a: *x}, {a: &y other, z: *y}]",
+		expression:  `.outer as $d | .maps[0] += {"z": $d} | sort_keys(.maps[]) | to_yaml | from_yaml | .outer="outside" | .maps[0].z="inside" | .maps[0].a | explode(.)`,
+		expected:    []string{"D0, P[maps 0 a], (!!str)::outside\n"},
 	},
 	{
 		skipDoc:     true,
@@ -443,6 +464,23 @@ func TestSortKeysOperatorScenarios(t *testing.T) {
 	documentOperatorScenarios(t, "sort-keys", sortKeysOperatorScenarios)
 }
 
+func TestSortKeysReversedSiblings(t *testing.T) {
+	const input = "[{left: {z: 0, a: 0}, right: {z: 0, a: 0}}, {left: {a: &x one, z: &x two}, right: {a: *x, z: &x three}}]"
+	for _, selector := range []string{
+		`(.right, .left) | sort_keys(..) | select(key == "left") | parent`,
+		`(.right, .left) | sort_keys(select(.)) | select(key == "left") | parent`,
+		`(.right, .left) | sort_keys(select(kind == "map")) | select(key == "left") | parent`,
+	} {
+		t.Run(selector, func(t *testing.T) {
+			testScenario(t, &expressionScenario{
+				document:   input,
+				expression: `.[0] * .[1] | ` + selector + ` | to_yaml | from_yaml | .right.a | explode(.)`,
+				expected:   []string{"D0, P[0 right a], (!!str)::two\n"},
+			})
+		})
+	}
+}
+
 func TestSortKeysCopiedMergePrecedence(t *testing.T) {
 	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
 	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
@@ -507,6 +545,8 @@ func TestSortKeysEquivalentCopies(t *testing.T) {
 		{"timestamp", "!!timestamp 2024-01-01T00:00:00Z", "!!timestamp 2023-12-31T19:00:00-05:00"},
 		{"precise timestamp", "!!timestamp 2024-01-01T00:00:00.12345678910Z", "!!timestamp 2023-12-31T19:00:00.1234567891-05:00"},
 		{"decimal float", "9007199254740992.0", "9.007199254740992e15"},
+		{"octal float", "8.0", "!!float 010"},
+		{"hex float", "16.0", "!!float 0x10"},
 		{"binary", "!!binary YWJj", "!!binary |\n  YW\n  Jj"},
 		{"typed mapping keys", "{1: one, '1': two}", "{'1': two, 1: one}"},
 		{"reformatted mapping key", "{2: two, 10: ten}", "{0x2: two, 10: ten}"},
@@ -640,6 +680,13 @@ func TestSortKeysMergedStreamCopy(t *testing.T) {
 	if strings.TrimSpace(got) != "real" {
 		t.Fatalf("editing the source affected the merged copy: %q", got)
 	}
+
+	input = "outer: &x first\n---\nref: *x\nmap: {m: p, a: p, z: p}\nshadow: &x second\n"
+	combined = evaluate(input, `select(di==0), (select(di==0).outer as $d | select(di==1) | .map = (.map * {"m": .shadow, "a": .ref, "z": $d}) | sort_keys(.map))`)
+	got = evaluate(combined, `(select(di==0).outer="outside") | (select(di==1).map.z="inside") | select(di==1) | .map.a | explode(.)`)
+	if strings.TrimSpace(got) != "outside" {
+		t.Fatalf("attached map lost a preceding stream reference: %q", got)
+	}
 }
 
 func BenchmarkSortKeysNestedCopiedDefinitions(b *testing.B) {
@@ -681,24 +728,30 @@ func BenchmarkSortKeysNestedCopiedDefinitions(b *testing.B) {
 }
 
 func BenchmarkSortKeysPipedSiblings(b *testing.B) {
-	for _, size := range []int{128, 512} {
-		b.Run(strconv.Itoa(size), func(b *testing.B) {
-			nodes, err := readDocument(strings.Repeat("- {z: &x one, a: &x two, m: *x}\n", size), "input.yml", 0)
-			if err != nil {
-				b.Fatal(err)
-			}
-			expression, err := getExpressionParser().ParseExpression(".[] | sort_keys(.)")
-			if err != nil {
-				b.Fatal(err)
-			}
-			nav := NewDataTreeNavigator()
-			context := Context{MatchingNodes: nodes}
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := nav.GetMatchingNodes(context, expression); err != nil {
+	for _, tt := range []struct{ selector, row string }{
+		{".", "- {z: &x one, a: &x two, m: *x}\n"},
+		{"..", "- {z: &x one, a: &x two, m: *x}\n"},
+		{".config", "- config: {z: &x one, a: &x two, m: *x}\n"},
+	} {
+		for _, size := range []int{128, 512} {
+			b.Run(tt.selector+"/"+strconv.Itoa(size), func(b *testing.B) {
+				nodes, err := readDocument(strings.Repeat(tt.row, size), "input.yml", 0)
+				if err != nil {
 					b.Fatal(err)
 				}
-			}
-		})
+				expression, err := getExpressionParser().ParseExpression(".[] | sort_keys(" + tt.selector + ")")
+				if err != nil {
+					b.Fatal(err)
+				}
+				nav := NewDataTreeNavigator()
+				context := Context{MatchingNodes: nodes}
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := nav.GetMatchingNodes(context, expression); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }

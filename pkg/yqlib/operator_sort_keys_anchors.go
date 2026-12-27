@@ -481,8 +481,10 @@ func (s *sortKeyScan) preserves(uses map[*CandidateNode]*CandidateNode, last map
 }
 
 type sortKeyPositions struct {
-	defs, uses []int
-	nodes      []*CandidateNode
+	defs, uses           []int
+	nodes                []*CandidateNode
+	prefixSource         *CandidateNode
+	prefixAt, conflictAt int
 }
 
 type sortKeyScope struct {
@@ -518,6 +520,15 @@ func (docs *sortKeyDocuments) boundary(root *CandidateNode, name string) (incomi
 			if n.Kind == AliasNode {
 				p := names[n.Value]
 				p.uses = append(p.uses, start)
+				// A use before the first declaration can identify the incoming
+				// stream binding for an attached selection later in this document.
+				if len(p.defs) == 0 && p.conflictAt == 0 && n.Alias != nil && n.Alias.Anchor == n.Value {
+					if p.prefixSource == nil {
+						p.prefixSource, p.prefixAt = n.Alias, start
+					} else if p.prefixSource != n.Alias {
+						p.conflictAt = start
+					}
+				}
 				names[n.Value] = p
 			} else if n.Anchor != "" {
 				p := names[n.Anchor]
@@ -529,8 +540,6 @@ func (docs *sortKeyDocuments) boundary(root *CandidateNode, name string) (incomi
 				for _, child := range n.Content {
 					index(child)
 				}
-			}
-			if n.Kind == MappingNode {
 				(*docs)[n] = sortKeyScope{start, position, names}
 			}
 		}
@@ -543,6 +552,8 @@ func (docs *sortKeyDocuments) boundary(root *CandidateNode, name string) (incomi
 	prior, _ := slices.BinarySearch(p.defs, scope.start)
 	if prior > 0 {
 		incoming = p.nodes[prior-1]
+	} else if p.prefixAt < scope.start && (p.conflictAt == 0 || p.conflictAt >= scope.start) {
+		incoming = p.prefixSource
 	}
 	used = use < len(p.uses) && (def == len(p.defs) || p.uses[use] < p.defs[def])
 	return incoming, def == len(p.defs) || used, used

@@ -80,6 +80,13 @@ func decimalAnchorValue(raw string) any {
 	case "-.inf", ".nan":
 		return text
 	}
+	// The YAML reader also accepts integer notations under an explicit float tag.
+	digitsAfterSign := strings.TrimLeft(text, "+-")
+	if len(digitsAfterSign) > 1 && digitsAfterSign[0] == '0' {
+		if integer, ok := new(big.Int).SetString(text, 0); ok {
+			text = integer.String()
+		}
+	}
 	parts := decimalAnchorSpelling.FindStringSubmatch(text)
 	if parts == nil || parts[2] == "" && parts[3] == "" {
 		return raw
@@ -87,6 +94,9 @@ func decimalAnchorValue(raw string) any {
 	mantissa := strings.TrimLeft(parts[2]+parts[3], "0")
 	digits := strings.TrimRight(mantissa, "0")
 	if digits == "" {
+		if strings.HasPrefix(raw, "-") {
+			return [2]string{"-0", "0"}
+		}
 		return [2]string{"0", "0"}
 	}
 	var exponent big.Int
