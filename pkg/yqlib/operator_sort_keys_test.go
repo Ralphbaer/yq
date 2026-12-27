@@ -267,20 +267,22 @@ func TestSortKeysModes(t *testing.T) {
 
 func TestSortKeysAppliesEarlierMatchesOnError(t *testing.T) {
 	enableAnchorKeySort(t)
-	docs, err := ReadDocuments(strings.NewReader("y: {c: &x 0, a: *x, b: 2}\n---\n[1]"), NewYamlDecoder(ConfiguredYamlPreferences))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := docs.Front().Value.(*CandidateNode)
-	expr, err := getExpressionParser().ParseExpression("sort_keys(.y)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewDataTreeNavigator().GetMatchingNodes(Context{MatchingNodes: docs}, expr); err == nil {
-		t.Fatal("expected the field lookup on the second document to fail")
-	}
-	if first := root.Content[1].Content[0].Value; first != "b" {
-		t.Fatalf("first document starts with %q, want b", first)
+	for _, selector := range []string{`.y.y`, `.y["y"]`} {
+		docs, err := ReadDocuments(strings.NewReader("y: {y: {c: &x 0, a: *x, b: 2}}\n---\ny: [1]"), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := docs.Front().Value.(*CandidateNode)
+		expr, err := getExpressionParser().ParseExpression("sort_keys(" + selector + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewDataTreeNavigator().GetMatchingNodes(Context{MatchingNodes: docs}, expr); err == nil {
+			t.Fatal("expected the field lookup on the second document to fail")
+		}
+		if first := root.Content[1].Content[1].Content[0].Value; first != "b" {
+			t.Fatalf("%s: first document starts with %q, want b", selector, first)
+		}
 	}
 }
 
@@ -295,6 +297,25 @@ func TestSortKeysChainedFieldPaths(t *testing.T) {
 		got, err := NewStringEvaluator().EvaluateAll("sort_keys("+tc.path+")", tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
 		if err != nil || strings.TrimSpace(got) != tc.want {
 			t.Fatalf("%s: got %q, want %q, error %v", tc.path, got, tc.want, err)
+		}
+	}
+}
+
+func TestSortKeysBeforeAndAfterArrayPadding(t *testing.T) {
+	enableAnchorKeySort(t)
+	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	ConfiguredYamlPreferences.FixMergeAnchorToSpec = false
+	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
+	const input = "one: {y: {\"2\": {z: &v start, <<: &seq [], b: 1, a: *v}}}\ntwo: {y: *seq}"
+	for _, tc := range []struct{ inputs, want string }{
+		{"(.one, .two)", "<<,b,z,a"},
+		{"(.two, .one)", "z,<<,b,a"},
+	} {
+		// Looking up index 2 through the alias pads the other map's empty merge source.
+		expr := tc.inputs + ` | sort_keys(.y["2"]) | select(key == "one") | .y["2"] | keys | join(",")`
+		got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil || strings.TrimSpace(got) != tc.want {
+			t.Fatalf("%s: got %q, want %q, error %v", tc.inputs, got, tc.want, err)
 		}
 	}
 }
@@ -362,17 +383,22 @@ func TestSortKeysTaggedMergeOrder(t *testing.T) {
 	enableAnchorKeySort(t)
 	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
 	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
-	const input = "s1: &a {v: first}\ns2: &b {v: second}\ndata: {!!merge z: *a, <<: *b}"
-	for _, tc := range []struct {
-		spec bool
-		want string
-	}{{false, "second"}, {true, "first"}} {
-		ConfiguredYamlPreferences.FixMergeAnchorToSpec = tc.spec
-		for _, query := range []string{".data.v", ".data | explode(.) | .v"} {
-			expr := "sort_keys(.data) | to_yaml | from_yaml | " + query
-			got, err := NewStringEvaluator().Evaluate(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
-			if err != nil || strings.TrimSpace(got) != tc.want {
-				t.Fatalf("spec %v, %s: got %q, want %q, error %v", tc.spec, query, got, tc.want, err)
+	for _, input := range []struct{ yaml, prepare string }{
+		{"s1: &a {v: first}\ns2: &b {v: second}\ndata: {!!merge z: *a, <<: *b}", "."},
+		{"s1: &p {v: first}\ns2: &q {v: second}\ndata: {z: *p, a: *q}",
+			`((.data.z | key) tag = "tag:yaml.org,2002:merge") | ((.data.a | key) tag = "tag:yaml.org,2002:merge")`},
+	} {
+		for _, tc := range []struct {
+			spec bool
+			want string
+		}{{false, "second"}, {true, "first"}} {
+			ConfiguredYamlPreferences.FixMergeAnchorToSpec = tc.spec
+			for _, query := range []string{".data.v", ".data | explode(.) | .v"} {
+				expr := input.prepare + " | sort_keys(.data) | to_yaml | from_yaml | " + query
+				got, err := NewStringEvaluator().Evaluate(expr, input.yaml, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+				if err != nil || strings.TrimSpace(got) != tc.want {
+					t.Fatalf("spec %v, %s: got %q, want %q, error %v", tc.spec, expr, got, tc.want, err)
+				}
 			}
 		}
 	}
@@ -463,6 +489,10 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 			b.Run("bracket-path", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.["y"]["y"]) | keys`)
 			})
+			b.Run("mixed-path-null-leaf", func(b *testing.B) {
+				withNull := strings.Replace(input, "{}", "{y: null}", 1)
+				benchmarkRecursiveKeySort(b, withNull, `.. | select(kind == "map") | sort_keys(.y["y"]) | keys`)
+			})
 			b.Run("predicate", func(b *testing.B) {
 				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(select(kind != "seq" and has("z"))) | keys`)
 			})
@@ -542,7 +572,7 @@ func BenchmarkSortKeysSharedMergeSource(b *testing.B) {
 	}
 }
 
-// Restore the original key order on each iteration so the benchmark exercises sorting.
+// Restore map order and any nulls that bracket lookups converted to collections.
 func benchmarkRecursiveKeySort(b *testing.B, source, expression string) {
 	b.Helper()
 	enableAnchorKeySort(b)
@@ -551,11 +581,16 @@ func benchmarkRecursiveKeySort(b *testing.B, source, expression string) {
 		b.Fatal(err)
 	}
 	root := docs.Front().Value.(*CandidateNode)
-	original := make(map[*CandidateNode][]*CandidateNode)
+	type savedNode struct {
+		content []*CandidateNode
+		kind    Kind
+		tag     string
+	}
+	original := make(map[*CandidateNode]savedNode)
 	var save func(*CandidateNode)
 	save = func(node *CandidateNode) {
-		if node.Kind == MappingNode {
-			original[node] = node.Content
+		if node.Kind == MappingNode || node.Tag == "!!null" {
+			original[node] = savedNode{node.Content, node.Kind, node.Tag}
 		}
 		for _, child := range node.Content {
 			save(child)
@@ -565,8 +600,8 @@ func benchmarkRecursiveKeySort(b *testing.B, source, expression string) {
 	evaluator := NewAllAtOnceEvaluator()
 	b.ReportAllocs()
 	for b.Loop() {
-		for n, content := range original {
-			n.Content = content
+		for n, saved := range original {
+			n.Content, n.Kind, n.Tag = saved.content, saved.kind, saved.tag
 		}
 		if _, err := evaluator.EvaluateNodes(expression, root); err != nil {
 			b.Fatal(err)

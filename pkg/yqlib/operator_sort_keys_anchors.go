@@ -17,9 +17,16 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	// before and after a sort. Group their actual results so overlapping maps share
 	// an index in either traversal order. Other selectors can observe or edit them.
 	var pending list.List
-	group := context.MatchingNodes.Len() > 1 && sortSelectionIgnoresOrder(selector, context.MatchingNodes)
+	var guards sortSelectionGuards
+	canGroup := context.MatchingNodes.Len() > 1 && guards.collect(selector, true)
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		input := el.Value.(*CandidateNode)
+		group := canGroup && guards.allow(input)
+		if !group && pending.Len() != 0 {
+			// This lookup can observe or mutate an earlier match.
+			sortAnchorMatches(&pending)
+			pending.Init()
+		}
 		result, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(input), selector)
 		if err != nil {
 			sortAnchorMatches(&pending) // An error on a later input still leaves earlier maps sorted.
@@ -35,7 +42,20 @@ func sortKeysWithAnchors(d *dataTreeNavigator, context Context, selector *Expres
 	return context, nil
 }
 
-func sortSelectionIgnoresOrder(expr *ExpressionNode, inputs *list.List) bool {
+// Every guard is a literal field path relative to the current input. A pipe
+// with an unknown intermediate cannot establish the shape for a bracket lookup.
+type sortSelectionGuards []sortFieldPath
+
+func (g sortSelectionGuards) allow(input *CandidateNode) bool {
+	for _, path := range g {
+		if !path.readOnlyOn(input) {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *sortSelectionGuards) collect(expr *ExpressionNode, fromInput bool) bool {
 	if expr == nil {
 		return true
 	}
@@ -47,14 +67,20 @@ func sortSelectionIgnoresOrder(expr *ExpressionNode, inputs *list.List) bool {
 	case traversePathOpType, traverseArrayOpType, pipeOpType, shortPipeOpType:
 		var path sortFieldPath
 		if path.read(expr) {
-			return !path.needsMap || path.usesMaps(inputs)
+			if path.checkInput {
+				if !fromInput {
+					return false
+				}
+				*g = append(*g, path)
+			}
+			return true
 		}
 		if expr.Operation.OperationType == pipeOpType || expr.Operation.OperationType == shortPipeOpType {
-			return sortSelectionIgnoresOrder(expr.LHS, inputs) && sortSelectionIgnoresOrder(expr.RHS, nil)
+			return g.collect(expr.LHS, fromInput) && g.collect(expr.RHS, false)
 		}
 		return false
 	case selectOpType, equalsOpType, notEqualsOpType, hasOpType, andOpType, orOpType:
-		return sortSelectionIgnoresOrder(expr.LHS, inputs) && sortSelectionIgnoresOrder(expr.RHS, inputs)
+		return g.collect(expr.LHS, fromInput) && g.collect(expr.RHS, fromInput)
 	default:
 		return false
 	}
@@ -63,8 +89,8 @@ func sortSelectionIgnoresOrder(expr *ExpressionNode, inputs *list.List) bool {
 // An exact field path may mix dotted and bracket syntax. Brackets can change
 // nulls into collections, and numeric lookups can pad arrays even in a read-only context.
 type sortFieldPath struct {
-	fields   []string
-	needsMap bool
+	fields     []string
+	checkInput bool
 }
 
 func (p *sortFieldPath) read(expr *ExpressionNode) bool {
@@ -85,10 +111,10 @@ func (p *sortFieldPath) read(expr *ExpressionNode) bool {
 		if op.OperationType != stringInterpolationOpType || strings.Contains(op.StringValue, `\`) {
 			return false
 		}
-		p.needsMap = true
+		p.checkInput = true
 	case traversePathOpType:
 		if _, err := parseInt(op.StringValue); err == nil {
-			p.needsMap = true
+			p.checkInput = true
 		}
 	default:
 		return false
@@ -97,38 +123,32 @@ func (p *sortFieldPath) read(expr *ExpressionNode) bool {
 	return !strings.ContainsAny(op.StringValue, "*?")
 }
 
-func (p *sortFieldPath) usesMaps(inputs *list.List) bool {
-	if inputs == nil {
-		return false
-	}
-	for el := inputs.Front(); el != nil; el = el.Next() {
-		node := el.Value.(*CandidateNode)
-		for step, field := range p.fields {
-			if node.Kind != MappingNode || node.Tag == "!!null" {
+func (p *sortFieldPath) readOnlyOn(node *CandidateNode) bool {
+	for step, field := range p.fields {
+		if node.Tag == "!!null" || node.Kind == SequenceNode || node.Kind == AliasNode {
+			return false
+		}
+		// Looking up a field on an ordinary scalar or a missing key produces no matches.
+		if node.Kind != MappingNode || step+1 == len(p.fields) {
+			break
+		}
+		var child *CandidateNode
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if isSortMergeKey(key) {
 				return false
 			}
-			if step+1 == len(p.fields) {
-				break
-			}
-			// Let the evaluator handle merged or ambiguous intermediate fields.
-			var child *CandidateNode
-			for i := 0; i < len(node.Content); i += 2 {
-				key := node.Content[i]
-				if key.Tag == "!!merge" {
+			if key.Value == field {
+				if child != nil {
 					return false
 				}
-				if key.Value == field {
-					if child != nil {
-						return false
-					}
-					child = node.Content[i+1]
-				}
+				child = node.Content[i+1]
 			}
-			if child == nil {
-				break
-			}
-			node = child
 		}
+		if child == nil {
+			break
+		}
+		node = child
 	}
 	return true
 }
@@ -547,13 +567,18 @@ func constrainKeyOrder(entries []sortKeyEntry) {
 	}
 }
 
+// A tag set by an expression can still have its full URI before YAML emission.
+func isSortMergeKey(key *CandidateNode) bool {
+	return key.Tag == "!!merge" || key.Tag == "tag:yaml.org,2002:merge"
+}
+
 // Both merge modes can depend on the order of alias keys and differently
 // spelled merge tags. Legacy expansion can also depend on ordinary key positions.
 func mergeKeyOrder(content []*CandidateNode, entries []sortKeyEntry) sortKeyOrder {
 	order := alphabeticalKeyOrder
 	for i := 0; i < len(content); i += 2 {
 		key, source := content[i], content[i+1]
-		if key.Kind == AliasNode || (key.Tag == "!!merge" && key.Value != "<<") {
+		if key.Kind == AliasNode || (isSortMergeKey(key) && key.Value != "<<") {
 			return keepKeyOrder
 		}
 		if ConfiguredYamlPreferences.FixMergeAnchorToSpec || key.Value != "<<" {
