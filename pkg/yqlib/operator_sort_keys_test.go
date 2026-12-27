@@ -568,6 +568,33 @@ func TestSortKeysBeforeComparisonCopiesAKey(t *testing.T) {
 	}
 }
 
+func TestSortKeysRegexArguments(t *testing.T) {
+	const input = "target: {z: &v on, a: *v, m: 0}\nrows: [{name: cfg, extra: d}, {name: cfg, extra: b}]"
+	const addKey = `parent.extra as $field | ($t[$field] = 0)`
+	for _, tc := range []struct {
+		args, keys string
+		reuse      bool
+	}{
+		{`"^cfg$"; ""`, "m,z,a", true},
+		{`"^cfg$"; "g"`, "m,z,a", true},
+		{`"^cfg$"; (` + addKey + ` | "g")`, "b,d,m,z,a", false},
+		{`(` + addKey + ` | "^cfg$"); "g"`, "b,d,m,z,a", false},
+	} {
+		selector := `select(.name | test(` + tc.args + `)) | $t`
+		expr, err := getExpressionParser().ParseExpression(selector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if canReuseKeySorts(expr) != tc.reuse {
+			t.Fatalf("test(%s): expected key sort reuse %v", tc.args, tc.reuse)
+		}
+		got, err := evaluateSortExpression(`.target ref $t | .rows[] | sort_keys(`+selector+`) | select(.extra == "b") | $t | keys | join(",")`, input)
+		if err != nil || strings.TrimSpace(got) != tc.keys {
+			t.Fatalf("test(%s): got %q, want %q, error %v", tc.args, got, tc.keys, err)
+		}
+	}
+}
+
 func TestSortKeysWithALiveLibraryValue(t *testing.T) {
 	for _, readKey := range []bool{false, true} {
 		docs, err := ReadDocuments(strings.NewReader("z: first\na: second\n---\nc: 1\na: 2"), NewYamlDecoder(ConfiguredYamlPreferences))
@@ -960,7 +987,7 @@ func BenchmarkSortKeysRepeatedAliasTarget(b *testing.B) {
 			})
 			for _, tc := range []struct{ name, predicate string }{
 				{"length", "length > 0"}, {"default", ".enabled // false"}, {"anchor", `anchor == "cfg"`},
-				{"regex", `anchor | test("^cfg$")`},
+				{"regex", `anchor | test("^cfg$")`}, {"regex-flags", `anchor | test("^cfg$"; "g")`},
 				{"metadata", `di == 0 and line >= 0 and style == "flow"`},
 			} {
 				b.Run(tc.name, func(b *testing.B) {

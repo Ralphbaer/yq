@@ -41,13 +41,12 @@ func canReuseKeySorts(expr *ExpressionNode) bool {
 	op := expr.Operation
 	switch op.OperationType {
 	case valueOpType, keysOpType, selfReferenceOpType, emptyOpType, traversePathOpType, recursiveDescentOpType,
-		lengthOpType, notOpType,
-		getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
+		lengthOpType, notOpType, getKeyOpType, isKeyOpType, getParentOpType, getVariableOpType, getPathOpType,
 		getKindOpType, getTagOpType, getStyleOpType, getCommentOpType, getAnchorOpType, getAliasOpType,
 		getDocumentIndexOpType, getFilenameOpType, getFileIndexOpType, lineOpType, columnOpType:
 		return true
 	case selectOpType, hasOpType, testOpType, equalsOpType, notEqualsOpType, compareOpType,
-		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType:
+		andOpType, orOpType, alternativeOpType, unionOpType, pipeOpType, shortPipeOpType, blockOpType:
 		return canReuseKeySorts(expr.LHS) && canReuseKeySorts(expr.RHS)
 	case stringInterpolationOpType:
 		return !strings.Contains(op.StringValue, `\(`)
