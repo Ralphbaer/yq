@@ -114,6 +114,21 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 			`sort_keys(.m)`, `.m | explode(.) | .v`, "explicit",
 		},
 		{
+			"legacy multi-source merge with a matching scalar value",
+			"word: &word blue\nempty: &empty {}\nsource: &source {blue: projected}\ndata: {z: *word, b: &x first, a: &x last, <<: [*empty, *source]}",
+			`sort_keys(.data)`, `.data | explode(.) | .blue`, "projected",
+		},
+		{
+			"opaque legacy merge keeps its original positions",
+			"base: &defaults {v: 1}\nconfig: {z: &x hi, <<: *defaults, b: 2, a: *x}",
+			`sort_keys(.config)`, `.config | keys | join(",")`, "z,<<,b,a",
+		},
+		{
+			"later selector observes the previous sort",
+			"l: {z: &x 1, a: *x}\nr: {zz: 1, aa: 2}",
+			`(.l, .r) | sort_keys(select((key == "l") or ((parent.l | keys | .[0]) == "z"))) | select(key=="r") | parent`, `.r | keys | .[0]`, "aa",
+		},
+		{
 			"single-source merge sequence", "z: &base {}\ny: 1\n<<: [*base]\nb: 2",
 			`sort_keys(.)`, `keys | join(",")`, "b,y,z,<<",
 		},
@@ -164,8 +179,8 @@ func TestSortKeysAnchorBindings(t *testing.T) {
 }
 
 func TestSortKeysStrict(t *testing.T) {
-	original := ConfiguredYamlPreferences.SortKeysStrict
-	t.Cleanup(func() { ConfiguredYamlPreferences.SortKeysStrict = original })
+	original := SortKeysStrict
+	t.Cleanup(func() { SortKeysStrict = original })
 	for _, tc := range []struct{ name, input, expression, normal, strict string }{
 		{
 			"alphabetical keys", "c: &c 0\na: *c\nb: 2", `sort_keys(.) | keys | join(",")`, "b,c,a", "a,b,c",
@@ -189,7 +204,7 @@ func TestSortKeysStrict(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, strict := range []bool{false, true} {
-				ConfiguredYamlPreferences.SortKeysStrict = strict
+				SortKeysStrict = strict
 				got, err := NewStringEvaluator().Evaluate(tc.expression, tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
 				want := tc.normal
 				if strict {
@@ -211,11 +226,21 @@ func TestSortKeysExpandBeforeMerge(t *testing.T) {
 	original := ConfiguredYamlPreferences.FixMergeAnchorToSpec
 	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = original })
 	ConfiguredYamlPreferences.FixMergeAnchorToSpec = true
-	const input = `[{holder: &x 1, '<<': keep, data: {one: *x, <<: {foo: bar}}}, {other: 2}]`
-	const expression = `map(explode(.)) | .[0] * .[1] | sort_keys(..) | to_yaml | from_yaml | [.["<<"], .data.foo, .data.one] | join(",")`
-	got, err := NewStringEvaluator().Evaluate(expression, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
-	if err != nil || strings.TrimSpace(got) != "keep,bar,1" {
-		t.Fatalf("reopened expanded inputs got %q, error %v", got, err)
+	for _, tc := range []struct{ input, probe, want string }{
+		{
+			`[{holder: &x 1, '<<': keep, data: {one: *x, <<: {foo: bar}}}, {other: 2}]`,
+			`[.["<<"], .data.foo, .data.one] | join(",")`, "keep,bar,1",
+		},
+		{
+			`[{base: &v 42, <<: &cfg {nested: *v}, ref: *cfg}, {other: 1}]`,
+			`.ref.nested`, "42",
+		},
+	} {
+		expr := `map(explode(..)) | .[0] * .[1] | sort_keys(..) | to_yaml | from_yaml | ` + tc.probe
+		got, err := NewStringEvaluator().Evaluate(expr, tc.input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+		if err != nil || strings.TrimSpace(got) != tc.want {
+			t.Fatalf("reopened expanded inputs got %q, want %q, error %v", got, tc.want, err)
+		}
 	}
 }
 
@@ -301,7 +326,11 @@ func BenchmarkSortKeysRecursiveAnchors(b *testing.B) {
 				source.WriteString("{z: &" + name + " value, a: *" + name + ", y: ")
 			}
 			source.WriteString("{}" + strings.Repeat("}", depth))
-			benchmarkRecursiveKeySort(b, source.String())
+			input := source.String()
+			b.Run("recursive", func(b *testing.B) { benchmarkRecursiveKeySort(b, input, "sort_keys(..)") })
+			b.Run("piped", func(b *testing.B) {
+				benchmarkRecursiveKeySort(b, input, `.. | select(kind == "map") | sort_keys(.) | keys`)
+			})
 		})
 	}
 }
@@ -313,13 +342,29 @@ func BenchmarkSortKeysSortedParent(b *testing.B) {
 			for i := range count {
 				fmt.Fprintf(&source, "k%05d: {z: &v value, a: *v}\n", i)
 			}
-			benchmarkRecursiveKeySort(b, source.String())
+			benchmarkRecursiveKeySort(b, source.String(), "sort_keys(..)")
+		})
+	}
+}
+
+func BenchmarkSortKeysSharedMergeSource(b *testing.B) {
+	for _, depth := range []int{1, 128} {
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
+			var source strings.Builder
+			source.WriteString(strings.Repeat("{z: ", depth))
+			source.WriteString("&s {")
+			for i := range 4000 {
+				fmt.Fprintf(&source, "k%05d: 1, ", i)
+			}
+			source.WriteString("}")
+			source.WriteString(strings.Repeat(", <<: *s, b: 1}", depth))
+			benchmarkRecursiveKeySort(b, source.String(), "sort_keys(..)")
 		})
 	}
 }
 
 // Restore the original key order on each iteration so the benchmark exercises sorting.
-func benchmarkRecursiveKeySort(b *testing.B, source string) {
+func benchmarkRecursiveKeySort(b *testing.B, source, expression string) {
 	b.Helper()
 	docs, err := ReadDocuments(strings.NewReader(source), NewYamlDecoder(ConfiguredYamlPreferences))
 	if err != nil {
@@ -343,7 +388,7 @@ func benchmarkRecursiveKeySort(b *testing.B, source string) {
 		for n, content := range original {
 			n.Content = content
 		}
-		if _, err := evaluator.EvaluateNodes("sort_keys(..)", root); err != nil {
+		if _, err := evaluator.EvaluateNodes(expression, root); err != nil {
 			b.Fatal(err)
 		}
 	}

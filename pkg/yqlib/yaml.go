@@ -8,7 +8,6 @@ type YamlPreferences struct {
 	UnwrapScalar                bool
 	EvaluateTogether            bool
 	FixMergeAnchorToSpec        bool
-	SortKeysStrict              bool
 	CompactSequenceIndent       bool
 }
 
@@ -21,7 +20,6 @@ func NewDefaultYamlPreferences() YamlPreferences {
 		UnwrapScalar:                true,
 		EvaluateTogether:            false,
 		FixMergeAnchorToSpec:        false,
-		SortKeysStrict:              false,
 		CompactSequenceIndent:       false,
 	}
 }
@@ -35,7 +33,6 @@ func (p *YamlPreferences) Copy() YamlPreferences {
 		UnwrapScalar:                p.UnwrapScalar,
 		EvaluateTogether:            p.EvaluateTogether,
 		FixMergeAnchorToSpec:        p.FixMergeAnchorToSpec,
-		SortKeysStrict:              p.SortKeysStrict,
 		CompactSequenceIndent:       p.CompactSequenceIndent,
 	}
 }

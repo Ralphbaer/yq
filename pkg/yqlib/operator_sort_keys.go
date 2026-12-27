@@ -2,40 +2,52 @@ package yqlib
 
 import (
 	"container/heap"
+	"container/list"
 	"slices"
 	"strings"
 )
 
-func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
+// SortKeysStrict keeps textual key order even when it changes a YAML alias binding.
+var SortKeysStrict bool
 
+func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
+	if expressionNode.RHS == nil || expressionNode.RHS.Operation.OperationType == selfReferenceOpType {
+		d.sortMatchingKeys(context.MatchingNodes)
+		return context, nil
+	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		candidate := el.Value.(*CandidateNode)
 		rhs, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(candidate), expressionNode.RHS)
 		if err != nil {
 			return Context{}, err
 		}
-
-		var cache sortKeyCache
-		if !ConfiguredYamlPreferences.SortKeysStrict && rhs.MatchingNodes.Len() > 1 {
-			cache.presence = make(map[*CandidateNode]bool)
-			cache.selected = make(map[*CandidateNode]bool)
-			cache.roots = make(map[*CandidateNode]*CandidateNode)
-			for match := rhs.MatchingNodes.Front(); match != nil; match = match.Next() {
-				node := match.Value.(*CandidateNode)
-				if _, seen := cache.selected[node]; !seen && node.Kind == MappingNode {
-					cache.selected[node] = !keysInOrder(node.Content) && multiplePairsHaveAnchors(node.Content, cache.presence)
-				}
-			}
-		}
-		for childEl := rhs.MatchingNodes.Front(); childEl != nil; childEl = childEl.Next() {
-			node := childEl.Value.(*CandidateNode)
-			if node.Kind == MappingNode {
-				sortKeys(node, &cache)
-			}
-		}
-
+		// Each selector can observe the effect of sorting the preceding input.
+		d.sortMatchingKeys(rhs.MatchingNodes)
 	}
 	return context, nil
+}
+
+func (d *dataTreeNavigator) sortMatchingKeys(matches *list.List) {
+	var cache sortKeyCache
+	if !SortKeysStrict && matches.Len() > 1 {
+		cache.presence = make(map[*CandidateNode]bool)
+		cache.selected = make(map[*CandidateNode]bool)
+		cache.roots = make(map[*CandidateNode]*CandidateNode)
+		for match := matches.Front(); match != nil; match = match.Next() {
+			node := match.Value.(*CandidateNode)
+			if _, seen := cache.selected[node]; !seen && node.Kind == MappingNode {
+				cache.selected[node] = !keysInOrder(node.Content) && multiplePairsHaveAnchors(node.Content, cache.presence)
+			}
+		}
+	}
+	for el := matches.Front(); el != nil; el = el.Next() {
+		node := el.Value.(*CandidateNode)
+		if node.Kind == MappingNode && sortKeys(node, &cache) {
+			d.sortKeyOrderWarning.Do(func() {
+				log.Warning("sort_keys preserved YAML anchor order. Use --yaml-sort-keys-strict for strict alphabetical order.")
+			})
+		}
+	}
 }
 
 func keysInOrder(content []*CandidateNode) bool {
@@ -47,10 +59,10 @@ func keysInOrder(content []*CandidateNode) bool {
 	return true
 }
 
-func sortKeys(node *CandidateNode, cache *sortKeyCache) {
+func sortKeys(node *CandidateNode, cache *sortKeyCache) bool {
 	content := node.Content
 	if keysInOrder(content) {
-		return
+		return false
 	}
 
 	order := make([]int, len(content)/2)
@@ -59,12 +71,10 @@ func sortKeys(node *CandidateNode, cache *sortKeyCache) {
 	}
 	slices.SortStableFunc(order, func(i, j int) int { return strings.Compare(content[2*i].Value, content[2*j].Value) })
 	needsIndex := cache.selected[node]
-	if cache.selected == nil && !ConfiguredYamlPreferences.SortKeysStrict {
+	if cache.selected == nil && !SortKeysStrict {
 		needsIndex = multiplePairsHaveAnchors(content, nil)
 	}
-	if needsIndex {
-		cache.orderAnchoredKeys(node, order)
-	}
+	changedOrder := needsIndex && cache.orderAnchoredKeys(node, order)
 
 	// Move each key with its own value, including keys of different types
 	// that have the same string representation.
@@ -72,6 +82,7 @@ func sortKeys(node *CandidateNode, cache *sortKeyCache) {
 	for i, source := range order {
 		copy(node.Content[2*i:2*i+2], content[2*source:2*source+2])
 	}
+	return changedOrder
 }
 
 // Events within a single pair cannot change order. Check the largest
@@ -144,12 +155,13 @@ func (e *sortKeyEntry) record(node *CandidateNode, active map[string]sortKeyBind
 type sortKeySpan struct{ start, end int }
 
 type sortKeyCache struct {
-	presence map[*CandidateNode]bool
-	selected map[*CandidateNode]bool
-	roots    map[*CandidateNode]*CandidateNode
-	tokens   []*CandidateNode
-	spans    map[*CandidateNode]sortKeySpan
-	names    map[string]*sortKeyPositions
+	presence    map[*CandidateNode]bool
+	selected    map[*CandidateNode]bool
+	roots       map[*CandidateNode]*CandidateNode
+	tokens      []*CandidateNode
+	spans       map[*CandidateNode]sortKeySpan
+	names       map[string]*sortKeyPositions
+	mergeFields map[*CandidateNode]map[string]bool
 }
 
 type sortKeyPositions struct{ all, declarations []int }
@@ -257,7 +269,7 @@ func (c *sortKeyCache) outermost(node *CandidateNode) *CandidateNode {
 	return root
 }
 
-func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
+func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) bool {
 	if _, exists := c.spans[node]; !exists {
 		if c.spans == nil {
 			c.spans = make(map[*CandidateNode]sortKeySpan)
@@ -320,11 +332,11 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
 		c.entryTokens(&entries[i], names, last)
 	}
 	if preservesAnchorBindings(entries, order, last) {
-		return
+		return false
 	}
 	constrainKeyOrder(entries)
 	if !ConfiguredYamlPreferences.FixMergeAnchorToSpec {
-		constrainMergeKeys(entries)
+		c.constrainMergeKeys(entries)
 	}
 	// Filtering alphabetical order gives a valid initial min-heap.
 	ready := make(readySortKeys, 0, len(entries))
@@ -343,6 +355,7 @@ func (c *sortKeyCache) orderAnchoredKeys(node *CandidateNode, order []int) {
 			}
 		}
 	}
+	return true
 }
 
 func preservesAnchorBindings(entries []sortKeyEntry, order []int, last map[string]sortKeyBinding) bool {
@@ -406,10 +419,31 @@ func sortKeyMayMerge(key *CandidateNode) bool {
 	return key.Tag == "!!merge" || key.Value == "<<"
 }
 
+// Reordering a source map does not change which explicit keys it supplies.
+func (c *sortKeyCache) suppliedMergeKeys(source *CandidateNode) map[string]bool {
+	if fields, known := c.mergeFields[source]; known {
+		return fields
+	}
+	fields := make(map[string]bool, len(source.Content)/2)
+	for i := 0; i < len(source.Content); i += 2 {
+		key := source.Content[i]
+		if key.Kind != ScalarNode || sortKeyMayMerge(key) {
+			fields = nil
+			break
+		}
+		fields[key.Value] = true
+	}
+	if c.mergeFields == nil {
+		c.mergeFields = make(map[*CandidateNode]map[string]bool)
+	}
+	c.mergeFields[source] = fields
+	return fields
+}
+
 // In legacy merge mode a later << can override an explicit key. When an
 // alphabetical sort would break an alias, retain the input precedence for
 // keys supplied by a merge. An inherited or nested source can supply any key.
-func constrainMergeKeys(entries []sortKeyEntry) {
+func (c *sortKeyCache) constrainMergeKeys(entries []sortKeyEntry) {
 	var merges []int
 	for i := range entries {
 		if sortKeyMayMerge(entries[i].key) {
@@ -434,16 +468,22 @@ func constrainMergeKeys(entries []sortKeyEntry) {
 		if source.Kind == AliasNode {
 			source = merge.mergeSource
 		}
+		// Legacy expansion of a merge sequence depends on physical positions
+		// elsewhere in the map. A source outside the map can be a sequence too.
+		sequence := merge.value.Kind == SequenceNode
+		if source == nil || (len(source.Content) > 0 && (sequence || source.Kind == SequenceNode)) {
+			for j := 1; j < len(entries); j++ {
+				entries[j].after(&entries[j-1])
+			}
+			return
+		}
 		var supplied map[string]bool
-		if len(merges) == 1 && source != nil && (source.Kind == MappingNode || (source.Kind == SequenceNode && len(source.Content) == 0)) {
-			supplied = make(map[string]bool, len(source.Content)/2)
-			for j := 0; j < len(source.Content); j += 2 {
-				key := source.Content[j]
-				if key.Kind != ScalarNode || sortKeyMayMerge(key) {
-					supplied = nil
-					break
-				}
-				supplied[key.Value] = true
+		if len(merges) == 1 {
+			switch source.Kind {
+			case MappingNode:
+				supplied = c.suppliedMergeKeys(source)
+			case ScalarNode, SequenceNode:
+				supplied = map[string]bool{} // Scalar values and empty sequences supply no keys.
 			}
 		}
 		for j := start; j < end; j++ {

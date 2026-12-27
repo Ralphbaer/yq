@@ -82,6 +82,14 @@ testYamlSettings() {
   assertEnvMatchesFlag header-preprocess false .
 }
 
+testSortKeysOrderWarning() {
+  input='z: &v first\na: *v\n---\nz: &w second\na: *w\n'
+  printf '%b' "$input" | ./yq 'sort_keys(.)' > /dev/null 2>"$dir/anchor-warning"
+  assertEquals 1 "$(grep -c -- '--yaml-sort-keys-strict' "$dir/anchor-warning")"
+  printf '%b' "$input" | ./yq --yaml-sort-keys-strict 'sort_keys(.)' > /dev/null 2>"$dir/strict-warning"
+  assertEquals "" "$(cat "$dir/strict-warning")"
+}
+
 testXmlSettings() {
   input='<?xml version="1.0"?>\n<!DOCTYPE t SYSTEM "x">\n<x:a xmlns:x="u" k="v">t<b/></x:a>\n'
   assertEnvMatchesFlag xml-attribute-prefix @ -p=xml -oy .
