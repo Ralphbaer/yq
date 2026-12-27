@@ -375,6 +375,29 @@ func TestSortKeysModes(t *testing.T) {
 	}
 }
 
+func TestSortKeysEvaluatorPreferences(t *testing.T) {
+	previous := SortKeysPreserveAnchors
+	t.Cleanup(func() { SortKeysPreserveAnchors = previous })
+	SortKeysPreserveAnchors = true
+	anchored := NewStringEvaluator()
+	alphabetical := (EvaluationPreferences{}).NewStringEvaluator()
+	SortKeysPreserveAnchors = false
+
+	const expr = `sort_keys(.) | keys | join(",")`
+	const input = "c: &c 0\na: *c\nb: 2"
+	for _, tc := range []struct {
+		eval StringEvaluator
+		want string
+	}{{anchored, "b,c,a"}, {alphabetical, "a,b,c"}} {
+		for _, run := range []func(string, string, Encoder, Decoder) (string, error){tc.eval.Evaluate, tc.eval.EvaluateAll} {
+			result, err := run(expr, input, NewYamlEncoder(ConfiguredYamlPreferences), NewYamlDecoder(ConfiguredYamlPreferences))
+			if err != nil || strings.TrimSpace(result) != tc.want {
+				t.Fatalf("got %q, %v; want %q", result, err, tc.want)
+			}
+		}
+	}
+}
+
 func TestSortKeysAppliesEarlierMatchesOnError(t *testing.T) {
 	enableAnchorKeySort(t)
 	for _, selector := range []string{`.y.y`, `.y["y"]`} {

@@ -50,6 +50,10 @@ func shareAliasExpansionWithWriter(aliasExpansion *aliasExpansionBudget, printer
 }
 
 func NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWriter {
+	return defaultEvaluationPreferences().NewMultiPrinterWriter(expression, format)
+}
+
+func (p EvaluationPreferences) NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWriter {
 	extension := "yml"
 
 	switch format {
@@ -62,7 +66,7 @@ func NewMultiPrinterWriter(expression *ExpressionNode, format *Format) PrinterWr
 	return &multiPrintWriter{
 		nameExpression: expression,
 		extension:      extension,
-		treeNavigator:  NewDataTreeNavigator(),
+		treeNavigator:  p.NewDataTreeNavigator(),
 		index:          0,
 	}
 }

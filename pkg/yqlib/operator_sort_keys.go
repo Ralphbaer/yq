@@ -4,11 +4,11 @@ import (
 	"sort"
 )
 
-// SortKeysPreserveAnchors preserves YAML alias bindings when sorting mapping keys.
+// SortKeysPreserveAnchors sets the default for newly constructed evaluators.
 var SortKeysPreserveAnchors bool
 
 func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
-	if SortKeysPreserveAnchors {
+	if d.prefs.SortKeysPreserveAnchors {
 		return sortKeysWithAnchors(d, context, expressionNode.RHS)
 	}
 

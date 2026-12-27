@@ -96,7 +96,8 @@ func evaluateSequence(cmd *cobra.Command, args []string) (cmdError error) {
 		return err
 	}
 
-	printerWriter, err := configurePrinterWriter(format, out)
+	prefs := evaluationPreferences(cmd)
+	printerWriter, err := configurePrinterWriter(format, out, prefs)
 	if err != nil {
 		return err
 	}
@@ -119,7 +120,7 @@ func evaluateSequence(cmd *cobra.Command, args []string) (cmdError error) {
 	if err != nil {
 		return err
 	}
-	streamEvaluator := yqlib.NewStreamEvaluator()
+	streamEvaluator := prefs.NewStreamEvaluator()
 
 	if frontMatter != "" {
 		yqlib.GetLogger().Debug("using front matter handler")

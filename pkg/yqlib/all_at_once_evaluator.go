@@ -20,8 +20,12 @@ type allAtOnceEvaluator struct {
 }
 
 func NewAllAtOnceEvaluator() Evaluator {
+	return defaultEvaluationPreferences().NewAllAtOnceEvaluator()
+}
+
+func (p EvaluationPreferences) NewAllAtOnceEvaluator() Evaluator {
 	InitExpressionParser()
-	return &allAtOnceEvaluator{treeNavigator: NewDataTreeNavigator()}
+	return &allAtOnceEvaluator{treeNavigator: p.NewDataTreeNavigator()}
 }
 
 func (e *allAtOnceEvaluator) EvaluateNodes(expression string, nodes ...*CandidateNode) (*list.List, error) {

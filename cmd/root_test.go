@@ -45,10 +45,9 @@ func TestNewDuringSortKeysEvaluation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	navigator := yqlib.NewDataTreeNavigator()
-
 	for _, preserve := range []bool{false, true} {
 		yqlib.SortKeysPreserveAnchors = preserve
+		navigator := yqlib.NewDataTreeNavigator()
 		nodes, err := yqlib.ReadDocuments(strings.NewReader("z: &v {c: 0}\na: *v\n<<: *v\n"), yqlib.NewYamlDecoder(yqlib.ConfiguredYamlPreferences))
 		if err != nil {
 			t.Fatal(err)
@@ -62,6 +61,43 @@ func TestNewDuringSortKeysEvaluation(t *testing.T) {
 		<-done
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestSortKeysFlagIsLocalToEachCommand(t *testing.T) {
+	t.Setenv("YQ_YAML_SORT_KEYS_PRESERVE_ANCHORS", "")
+	previous := yqlib.SortKeysPreserveAnchors
+	t.Cleanup(func() { yqlib.SortKeysPreserveAnchors = previous })
+	yqlib.SortKeysPreserveAnchors = false
+	file := filepath.Join(t.TempDir(), "input.yml")
+	if err := os.WriteFile(file, []byte("c: &c 0\na: *c\nb: 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"eval", "--yaml-sort-keys-preserve-anchors", "--max-array-padding-nodes=-2"}, ""},
+		{[]string{"eval", "--yaml-sort-keys-preserve-anchors"}, "b,c,a"},
+		{[]string{"eval-all", "--yaml-sort-keys-preserve-anchors"}, "b,c,a"},
+		{[]string{"eval"}, "a,b,c"},
+	} {
+		command := New()
+		var output bytes.Buffer
+		command.SetOut(&output)
+		command.SetErr(&output)
+		command.SetArgs(append(tc.args, `sort_keys(.) | keys | join(",")`, file))
+		err := command.Execute()
+		if tc.want == "" {
+			if err == nil {
+				t.Fatal("expected invalid padding limit to fail")
+			}
+		} else if err != nil || strings.TrimSpace(output.String()) != tc.want {
+			t.Errorf("%v returned %q, %v; want %q", tc.args, output.String(), err, tc.want)
+		}
+		if yqlib.SortKeysPreserveAnchors {
+			t.Fatalf("%v changed the library's sort preference", tc.args)
 		}
 	}
 }

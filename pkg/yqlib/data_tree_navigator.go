@@ -14,11 +14,23 @@ type DataTreeNavigator interface {
 	DeeplyAssign(context Context, path []interface{}, rhsNode *CandidateNode) error
 }
 
-type dataTreeNavigator struct {
+// EvaluationPreferences selects the key sorting mode for an evaluator.
+type EvaluationPreferences struct {
+	SortKeysPreserveAnchors bool
 }
 
+func defaultEvaluationPreferences() EvaluationPreferences {
+	return EvaluationPreferences{SortKeysPreserveAnchors: SortKeysPreserveAnchors}
+}
+
+type dataTreeNavigator struct{ prefs EvaluationPreferences }
+
 func NewDataTreeNavigator() DataTreeNavigator {
-	return &dataTreeNavigator{}
+	return defaultEvaluationPreferences().NewDataTreeNavigator()
+}
+
+func (p EvaluationPreferences) NewDataTreeNavigator() DataTreeNavigator {
+	return &dataTreeNavigator{prefs: p}
 }
 
 func (d *dataTreeNavigator) DeeplyAssign(context Context, path []interface{}, rhsCandidateNode *CandidateNode) error {

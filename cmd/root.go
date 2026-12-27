@@ -37,8 +37,9 @@ func (r *runeValue) Type() string {
 	return "char"
 }
 
+const sortKeysPreserveAnchorsFlag = "yaml-sort-keys-preserve-anchors"
+
 func New() *cobra.Command {
-	sortKeysPreserveAnchors := yqlib.SortKeysPreserveAnchors
 	fixMergeAnchorToSpec := yqlib.NewDefaultYamlPreferences().FixMergeAnchorToSpec
 	var rootCmd = &cobra.Command{
 		Use:   "yq",
@@ -72,12 +73,6 @@ yq -P -oy sample.json
 			if err := applyEnvFlags(cmd); err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("yaml-sort-keys-preserve-anchors") {
-				yqlib.SortKeysPreserveAnchors = sortKeysPreserveAnchors
-			}
-			if yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec != fixMergeAnchorToSpec {
-				yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = fixMergeAnchorToSpec
-			}
 			if cmd.Flags().Changed("max-alias-expansion-nodes") {
 				yqlib.ConfiguredSecurityPreferences.MaxAliasExpansionNodesSet = true
 			}
@@ -101,6 +96,9 @@ yq -P -oy sample.json
 			}
 			if maxIterations := yqlib.ConfiguredHclPreferences.MaxLoopIterations; maxIterations < -1 || (maxIterations == 0 && cmd.Flags().Changed("max-hcl-loop-iterations")) {
 				return fmt.Errorf("%v must be positive, or -1 to disable the limit", settingName("max-hcl-loop-iterations"))
+			}
+			if yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec != fixMergeAnchorToSpec {
+				yqlib.ConfiguredYamlPreferences.FixMergeAnchorToSpec = fixMergeAnchorToSpec
 			}
 			cmd.SetOut(cmd.OutOrStdout())
 
@@ -238,7 +236,7 @@ yq -P -oy sample.json
 	}
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.LeadingContentPreProcessing, "header-preprocess", "", true, "Slurp any header comments and separators before processing expression.")
 	rootCmd.PersistentFlags().BoolVarP(&fixMergeAnchorToSpec, "yaml-fix-merge-anchor-to-spec", "", fixMergeAnchorToSpec, "Fix merge anchor to match YAML spec. Will default to true in late 2025")
-	rootCmd.PersistentFlags().BoolVar(&sortKeysPreserveAnchors, "yaml-sort-keys-preserve-anchors", sortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
+	rootCmd.PersistentFlags().Bool(sortKeysPreserveAnchorsFlag, yqlib.SortKeysPreserveAnchors, "Preserve YAML anchor and alias bindings when sorting keys with sort_keys.")
 	rootCmd.PersistentFlags().BoolVarP(&yqlib.ConfiguredYamlPreferences.CompactSequenceIndent, "yaml-compact-seq-indent", "c", false, "Use compact sequence indentation where '- ' is considered part of the indentation.")
 
 	rootCmd.PersistentFlags().StringVarP(&splitFileExp, "split-exp", "s", "", "print each result (or doc) into a file named (exp). [exp] argument must return a string. You can use $index in the expression as the result counter. The necessary directories will be created. Paths must stay within the current directory unless --security-allow-write-any-path is set.")

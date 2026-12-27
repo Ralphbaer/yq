@@ -13,13 +13,15 @@ type StringEvaluator interface {
 }
 
 type stringEvaluator struct {
-	treeNavigator DataTreeNavigator
+	prefs EvaluationPreferences
 }
 
 func NewStringEvaluator() StringEvaluator {
-	return &stringEvaluator{
-		treeNavigator: NewDataTreeNavigator(),
-	}
+	return defaultEvaluationPreferences().NewStringEvaluator()
+}
+
+func (p EvaluationPreferences) NewStringEvaluator() StringEvaluator {
+	return &stringEvaluator{prefs: p}
 }
 
 func (s *stringEvaluator) EvaluateAll(expression string, input string, encoder Encoder, decoder Decoder) (string, error) {
@@ -32,7 +34,7 @@ func (s *stringEvaluator) EvaluateAll(expression string, input string, encoder E
 		return "", err
 	}
 
-	evaluator := NewAllAtOnceEvaluator()
+	evaluator := s.prefs.NewAllAtOnceEvaluator()
 	if results, err = evaluator.EvaluateCandidateNodes(expression, documents); err != nil {
 		return "", err
 	}
@@ -58,7 +60,7 @@ func (s *stringEvaluator) Evaluate(expression string, input string, encoder Enco
 	}
 
 	reader := bufio.NewReader(strings.NewReader(input))
-	evaluator := NewStreamEvaluator()
+	evaluator := s.prefs.NewStreamEvaluator()
 	if _, err := evaluator.Evaluate("", reader, node, printer, decoder); err != nil {
 		return "", err
 	}

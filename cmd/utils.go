@@ -185,7 +185,15 @@ func configureDecoder(evaluateTogether bool) (yqlib.Decoder, error) {
 	return yqlibDecoder, nil
 }
 
-func configurePrinterWriter(format *yqlib.Format, out io.Writer) (yqlib.PrinterWriter, error) {
+func evaluationPreferences(cmd *cobra.Command) yqlib.EvaluationPreferences {
+	preserveAnchors := yqlib.SortKeysPreserveAnchors
+	if cmd.Flags().Changed(sortKeysPreserveAnchorsFlag) {
+		preserveAnchors, _ = cmd.Flags().GetBool(sortKeysPreserveAnchorsFlag)
+	}
+	return yqlib.EvaluationPreferences{SortKeysPreserveAnchors: preserveAnchors}
+}
+
+func configurePrinterWriter(format *yqlib.Format, out io.Writer, prefs yqlib.EvaluationPreferences) (yqlib.PrinterWriter, error) {
 
 	var printerWriter yqlib.PrinterWriter
 
@@ -195,7 +203,7 @@ func configurePrinterWriter(format *yqlib.Format, out io.Writer) (yqlib.PrinterW
 		if err != nil {
 			return nil, fmt.Errorf("bad split document expression: %w", err)
 		}
-		printerWriter = yqlib.NewMultiPrinterWriter(splitExp, format)
+		printerWriter = prefs.NewMultiPrinterWriter(splitExp, format)
 	} else {
 		printerWriter = yqlib.NewSinglePrinterWriter(out)
 	}

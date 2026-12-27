@@ -48,6 +48,13 @@ EOM
   assertEquals "$expectedDoc2" "$doc2"
 }
 
+testAnchorSortInSplitFileName() {
+  printf 'c: &c 0\na: *c\nb: 2\n' >test.yml
+  ./yq --yaml-sort-keys-preserve-anchors --split-exp '"test_" + (sort_keys(.) | keys | join(""))' '.' test.yml
+  assertEquals 0 "$?"
+  assertEquals 0 "$(./yq '.a | explode(.)' test_bca.yml)"
+}
+
 
 
 

@@ -333,7 +333,7 @@ func TestConfigurePrinterWriter(t *testing.T) {
 			forceColor = tt.forceColor
 			colorsEnabled = false // Reset to test the setting
 
-			writer, err := configurePrinterWriter(tt.format, os.Stdout)
+			writer, err := configurePrinterWriter(tt.format, os.Stdout, yqlib.EvaluationPreferences{})
 			if tt.expectError {
 				if err == nil {
 					t.Errorf("configurePrinterWriter() expected error but got none")
@@ -737,7 +737,7 @@ func TestConfigurePrinterWriterWithInvalidSplitExpression(t *testing.T) {
 
 	splitFileExp = "[invalid expression"
 
-	writer, err := configurePrinterWriter(&yqlib.Format{}, os.Stdout)
+	writer, err := configurePrinterWriter(&yqlib.Format{}, os.Stdout, yqlib.EvaluationPreferences{})
 	if err == nil {
 		t.Errorf("configurePrinterWriter() expected error but got none")
 	}

@@ -87,7 +87,8 @@ func evaluateAll(cmd *cobra.Command, args []string) (cmdError error) {
 		return err
 	}
 
-	printerWriter, err := configurePrinterWriter(format, out)
+	prefs := evaluationPreferences(cmd)
+	printerWriter, err := configurePrinterWriter(format, out, prefs)
 	if err != nil {
 		return err
 	}
@@ -120,12 +121,12 @@ func evaluateAll(cmd *cobra.Command, args []string) (cmdError error) {
 		defer frontMatterHandler.CleanUp()
 	}
 
-	allAtOnceEvaluator := yqlib.NewAllAtOnceEvaluator()
+	allAtOnceEvaluator := prefs.NewAllAtOnceEvaluator()
 
 	switch len(args) {
 	case 0:
 		if nullInput {
-			err = yqlib.NewStreamEvaluator().EvaluateNew(processExpression(expression), printer)
+			err = prefs.NewStreamEvaluator().EvaluateNew(processExpression(expression), printer)
 		} else {
 			cmd.Println(cmd.UsageString())
 			return nil
