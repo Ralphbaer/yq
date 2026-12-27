@@ -239,12 +239,10 @@ var sortKeysOperatorScenarios = []expressionScenario{
 		expected:    []string{"D0, P[z], (!!str)::second\n"},
 	},
 	{
-		skipDoc:      true,
-		skipForGoccy: true, // goccy rejects integer 1 and string "1" in the same mapping.
-		description:  "Reordering typed keys preserves an alias to the same copied mapping",
-		document:     "{src: &x {1: number, '1': string}, use: *x}",
-		expression:   `{"z": [.src], "m": [.use], "a": [.src]} | .z[0] |= (to_entries | reverse | from_entries) | sort_keys(.) | to_yaml | from_yaml | .z[0] = "edited" | .m[0] | explode(.)`,
-		expected:     []string{"D0, P[m 0], (!!str)::edited\n"},
+		skipDoc:     true,
+		description: "Reordering typed keys preserves an alias to the same copied mapping",
+		expression:  `"{src: &x {1: number, '1': string}, use: *x}" | from_yaml | {"z": [.src], "m": [.use], "a": [.src]} | .z[0] |= (to_entries | reverse | from_entries) | sort_keys(.) | to_yaml | from_yaml | .z[0] = "edited" | .m[0] | explode(.)`,
+		expected:    []string{"D0, P[m 0], (!!str)::edited\n"},
 	},
 	{
 		skipDoc:     true,
@@ -269,10 +267,52 @@ var sortKeysOperatorScenarios = []expressionScenario{
 	},
 	{
 		skipDoc:     true,
+		description: "Independent repeated declarations can sort before a declaration with an outside use",
+		document:    "{z: [&x first, *x], b: [&x second, *x], y: &x last, a: *x}",
+		expression:  "sort_keys(.)",
+		expected:    []string{"D0, P[], (!!map)::{b: [&x second, *x], z: [&x first, *x], y: &x last, a: *x}\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Sorting sibling maps accounts for declarations in their joint output order",
+		document:    "[{left: {z: 0, a: 0}, right: {z: 0, a: 0}}, {left: {a: &x one, z: &x two}, right: {a: *x, z: &x three}}]",
+		expression:  ".[0] * .[1] | sort_keys(.[]) | to_yaml | from_yaml | .right.a | explode(.)",
+		expected:    []string{"D0, P[0 right a], (!!str)::two\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A legacy YAML octal spelling unequal to its source preserves the source",
+		document:    "src: &x 10\nuse: *x",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("010" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.)`,
+		expected:    []string{"D0, P[m], (!!int)::10\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "Copied floats with distinct exact decimal values keep the source",
+		document:    "{src: &x 9007199254740992.0, use: *x}",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("9007199254740993.0" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.)`,
+		expected:    []string{"D0, P[m], (!!float)::9007199254740992.0\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "A copied timestamp preserves fractional digits beyond nanosecond precision",
+		document:    "src: &x !!timestamp 2024-01-02T03:04:05.1234567891Z\nuse: *x",
+		expression:  `{"z": .src, "m": .use, "a": .src} | .z = ("!!timestamp 2024-01-02T03:04:05.1234567899Z" | from_yaml) | sort_keys(.) | to_yaml | from_yaml | .m | explode(.) | to_string`,
+		expected:    []string{"D0, P[m], (!!str)::2024-01-02T03:04:05.1234567891Z\n"},
+	},
+	{
+		skipDoc:     true,
 		description: "A changed custom-tagged copy cannot replace the alias source",
 		document:    "{src: &x !Ref blue, use: *x}",
 		expression:  `{"z": .src, "m": .use, "a": .src} | .z = "green" | sort_keys(.) | to_yaml | from_yaml | .m | explode(.) | to_string`,
 		expected:    []string{"D0, P[m], (!!str)::blue\n"},
+	},
+	{
+		skipDoc:     true,
+		description: "An attached mapping can sort an outer alias before a local copy",
+		document:    "shadow: &x second\nouter: &x first\nref: *x\nmap: {}",
+		expression:  `.map = {"m": .shadow, "a": .ref, "z": .outer} | sort_keys(.map) | to_yaml | from_yaml | .outer = "outside" | .map.z = "inside" | .map.a | explode(.)`,
+		expected:    []string{"D0, P[map a], (!!str)::outside\n"},
 	},
 	{
 		skipDoc:     true,
@@ -403,6 +443,43 @@ func TestSortKeysOperatorScenarios(t *testing.T) {
 	documentOperatorScenarios(t, "sort-keys", sortKeysOperatorScenarios)
 }
 
+func TestSortKeysCopiedMergePrecedence(t *testing.T) {
+	previous := ConfiguredYamlPreferences.FixMergeAnchorToSpec
+	t.Cleanup(func() { ConfiguredYamlPreferences.FixMergeAnchorToSpec = previous })
+	for _, tt := range []struct {
+		name, base, want, target string
+		spec                     bool
+	}{
+		{"legacy overlapping key", "v: merged", "merged", "source", false},
+		{"spec overlapping key", "v: merged", "explicit", "edited", true},
+		{"legacy unrelated key", "q: other", "explicit", "edited", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ConfiguredYamlPreferences.FixMergeAnchorToSpec = tt.spec
+			input := "base: &base {" + tt.base + "}\nsrc: &x {v: explicit, <<: *base}\nuse: *x"
+			docs, err := readDocuments(strings.NewReader(input), "input.yml", 0, NewYamlDecoder(ConfiguredYamlPreferences))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expression := `{"0":[.base], "z":[.src], "m":[.use], "a":[.src]} | sort_keys(.z[0]) | sort_keys(.) | to_yaml | from_yaml`
+			evaluate := func(probe string) string {
+				t.Helper()
+				result, err := NewAllAtOnceEvaluator().EvaluateCandidateNodes(expression+" | "+probe, docs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result.Front().Value.(*CandidateNode).Value
+			}
+			if got := evaluate(".m[0].v"); got != tt.want {
+				t.Fatalf("merged value = %q, want %q", got, tt.want)
+			}
+			if got := evaluate(`.z[0]="edited" | .a[0]="source" | .m[0] | explode(.)`); got != tt.target {
+				t.Fatalf("alias follows %q, want %q", got, tt.target)
+			}
+		})
+	}
+}
+
 func TestSortKeysProgrammaticAnchors(t *testing.T) {
 	root := &CandidateNode{Kind: MappingNode, Tag: "!!map"}
 	for _, entry := range []struct{ key, alias string }{{"a", "b"}, {"c", "d"}} {
@@ -424,9 +501,12 @@ func TestSortKeysProgrammaticAnchors(t *testing.T) {
 func TestSortKeysEquivalentCopies(t *testing.T) {
 	for _, tt := range []struct{ name, original, replacement string }{
 		{"binary integer", "1", "0b1"},
+		{"legacy octal integer", "8", "010"},
 		{"big integer", "!!int 18446744073709551616", "!!int 0x10000000000000000"},
 		{"infinity", ".inf", ".Inf"}, {"NaN", ".nan", ".NaN"},
 		{"timestamp", "!!timestamp 2024-01-01T00:00:00Z", "!!timestamp 2023-12-31T19:00:00-05:00"},
+		{"precise timestamp", "!!timestamp 2024-01-01T00:00:00.12345678910Z", "!!timestamp 2023-12-31T19:00:00.1234567891-05:00"},
+		{"decimal float", "9007199254740992.0", "9.007199254740992e15"},
 		{"binary", "!!binary YWJj", "!!binary |\n  YW\n  Jj"},
 		{"typed mapping keys", "{1: one, '1': two}", "{'1': two, 1: one}"},
 		{"reformatted mapping key", "{2: two, 10: ten}", "{0x2: two, 10: ten}"},
@@ -593,6 +673,29 @@ func BenchmarkSortKeysNestedCopiedDefinitions(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := nav.GetMatchingNodes(context, sort); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkSortKeysPipedSiblings(b *testing.B) {
+	for _, size := range []int{128, 512} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			nodes, err := readDocument(strings.Repeat("- {z: &x one, a: &x two, m: *x}\n", size), "input.yml", 0)
+			if err != nil {
+				b.Fatal(err)
+			}
+			expression, err := getExpressionParser().ParseExpression(".[] | sort_keys(.)")
+			if err != nil {
+				b.Fatal(err)
+			}
+			nav := NewDataTreeNavigator()
+			context := Context{MatchingNodes: nodes}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := nav.GetMatchingNodes(context, expression); err != nil {
 					b.Fatal(err)
 				}
 			}

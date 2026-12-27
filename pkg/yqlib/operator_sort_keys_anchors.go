@@ -2,13 +2,8 @@ package yqlib
 
 import (
 	"cmp"
-	"encoding/binary"
-	"math"
 	"slices"
 	"strings"
-	"time"
-
-	yaml "go.yaml.in/yaml/v4"
 )
 
 type sortKeyMap struct {
@@ -51,6 +46,9 @@ type sortKeyScan struct {
 func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan sortKeyPlan, documents *sortKeyDocuments) {
 	scan := sortKeyScan{targets: targets, anchors: make(map[string][]sortKeyEvent)}
 	scan.collect(root, nil)
+	if len(scan.maps) == 0 {
+		return
+	}
 	for _, m := range scan.maps {
 		plan.sortPlainKeys(m.node)
 	}
@@ -66,6 +64,11 @@ func sortAnchoredKeys(root *CandidateNode, targets map[*CandidateNode]bool, plan
 	}
 	if scan.preserves(alphabetical, final) {
 		return
+	}
+	if !scan.repaired {
+		for _, name := range scan.names {
+			orderLocalDeclarations(scan.anchors[name], scan.last[name])
+		}
 	}
 	if scan.tryOrder(root, plan) {
 		return
@@ -209,7 +212,7 @@ func (s *sortKeyScan) orderUses(root *CandidateNode, name string, after map[*Can
 				local = s.matchingDefinition(source, events, defs, &origins)
 			}
 			var outside *CandidateNode
-			if current == nil || local == nil {
+			if current == nil || local == nil || alpha == nil {
 				outside, _, _ = docs.boundary(root, name)
 			}
 			if s.matches(outside, source) {
@@ -301,6 +304,58 @@ func orderCopiedDeclarations(events []sortKeyEvent, positions map[*CandidateNode
 	return true
 }
 
+// Consecutive declarations whose uses all stay in their own key/value pair can
+// change places without interrupting another declaration's lifetime.
+func orderLocalDeclarations(events []sortKeyEvent, terminal *CandidateNode) {
+	var first *sortKeyEvent
+	var escaping map[*sortKeyEvent]bool
+	for i := range events {
+		e := &events[i]
+		if e.node.Kind != AliasNode && e.previous == nil {
+			first = e
+		} else if e.node.Kind == AliasNode && e.bound != nil && e.bound.entry != e.entry {
+			if escaping == nil {
+				escaping = make(map[*sortKeyEvent]bool)
+			}
+			escaping[e.bound] = true
+		}
+	}
+	if len(escaping) == 0 {
+		return
+	}
+	for def := first; def != nil; {
+		if def.entry == nil || escaping[def] || def.node == terminal {
+			def = def.next
+			continue
+		}
+		next := def.next
+		var run []*sortKeyEvent
+		for next != nil && next.entry != nil && next.entry.mapping == def.entry.mapping && !escaping[next] && next.node != terminal {
+			if len(run) == 0 {
+				run = append(run, def)
+			}
+			run = append(run, next)
+			next = next.next
+		}
+		if len(run) > 0 {
+			previous := def.previous
+			slices.SortStableFunc(run, func(a, b *sortKeyEvent) int { return compareSortKeys(a.entry, b.entry) })
+			for _, item := range run {
+				item.previous = previous
+				if previous != nil {
+					previous.next = item
+				}
+				previous = item
+			}
+			previous.next = next
+			if next != nil {
+				next.previous = previous
+			}
+		}
+		def = next
+	}
+}
+
 func (s *sortKeyScan) constrain(name string) {
 	events := s.anchors[name]
 	var first, last *sortKeyEvent
@@ -380,120 +435,6 @@ func nodeOf(e *sortKeyEvent) *CandidateNode {
 		return nil
 	}
 	return e.node
-}
-
-func isAnchorSource(def, source *CandidateNode) bool {
-	if def == nil || source == nil {
-		return false
-	}
-	return def == source || (def.Anchor == source.Anchor && def.anchorOrigin() == source.anchorOrigin())
-}
-
-// An expression can edit one of several copies of the same declaration.
-func (s *sortKeyScan) matches(def, source *CandidateNode) bool {
-	if def == source {
-		return true
-	}
-	if !isAnchorSource(def, source) || def.Kind != source.Kind || def.Tag != source.Tag {
-		return false
-	}
-	if def.Kind == ScalarNode {
-		return def.Value == source.Value || scalarAnchorValue(def) == scalarAnchorValue(source)
-	}
-	return s.values.id(def) == s.values.id(source)
-}
-
-func scalarAnchorValue(n *CandidateNode) any {
-	switch n.Tag {
-	case "!!null":
-		return nil
-	case "!!int":
-		if value, ok := parseBigInt(n.Value); ok {
-			return value.String()
-		}
-	case "!!bool", "!!float", "!!timestamp", "!!binary":
-		var value any
-		if err := (&yaml.Node{Kind: yaml.ScalarNode, Tag: n.Tag, Value: n.Value}).Decode(&value); err == nil {
-			switch v := value.(type) {
-			case time.Time:
-				return v.UTC()
-			case float64:
-				if v == 0 {
-					return uint64(0)
-				}
-				if math.IsNaN(v) {
-					return math.Float64bits(math.NaN())
-				}
-				return math.Float64bits(v)
-			default:
-				return v
-			}
-		}
-	}
-	return n.Value
-}
-
-type anchorValue struct {
-	kind  Kind
-	tag   string
-	value any
-}
-
-// Intern each distinct value once. Sequence elements stay ordered, while
-// a mapping is identified by its key/value associations in any presentation order.
-type anchorValueIndex struct {
-	nodes  map[*CandidateNode]uint64
-	values map[anchorValue]uint64
-}
-
-func (index *anchorValueIndex) id(n *CandidateNode) uint64 {
-	if id := index.nodes[n]; id != 0 {
-		return id
-	}
-	if index.nodes == nil {
-		index.nodes = make(map[*CandidateNode]uint64)
-		index.values = make(map[anchorValue]uint64)
-	}
-	value := anchorValue{kind: n.Kind, tag: n.Tag}
-	switch n.Kind {
-	case MappingNode:
-		pairs := make([][2]uint64, len(n.Content)/2)
-		for i := range pairs {
-			pairs[i] = [2]uint64{index.id(n.Content[2*i]), index.id(n.Content[2*i+1])}
-		}
-		slices.SortFunc(pairs, func(a, b [2]uint64) int {
-			if c := cmp.Compare(a[0], b[0]); c != 0 {
-				return c
-			}
-			return cmp.Compare(a[1], b[1])
-		})
-		var ids []byte
-		for _, pair := range pairs {
-			ids = binary.AppendUvarint(ids, pair[0])
-			ids = binary.AppendUvarint(ids, pair[1])
-		}
-		value.value = string(ids)
-	case SequenceNode:
-		var ids []byte
-		for _, child := range n.Content {
-			ids = binary.AppendUvarint(ids, index.id(child))
-		}
-		value.value = string(ids)
-	case AliasNode:
-		value.value = struct {
-			name   string
-			source anchorIdentity
-		}{n.Value, n.Alias.anchorOrigin()}
-	default:
-		value.value = scalarAnchorValue(n)
-	}
-	id := index.values[value]
-	if id == 0 {
-		id = uint64(len(index.values)) + 1
-		index.values[value] = id
-	}
-	index.nodes[n] = id
-	return id
 }
 
 func sortKeyBindings(root *CandidateNode, plan sortKeyPlan, positions map[*CandidateNode]int) (map[*CandidateNode]*CandidateNode, map[string]*CandidateNode) {

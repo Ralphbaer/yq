@@ -1,78 +1,105 @@
 package yqlib
 
 import (
+	"container/list"
 	"slices"
 	"sort"
 )
 
 func sortKeysOperator(d *dataTreeNavigator, context Context, expressionNode *ExpressionNode) (Context, error) {
+	if expressionNode.RHS == nil || expressionNode.RHS.Operation.OperationType == selfReferenceOpType {
+		sortSelectedKeyMaps(context.MatchingNodes)
+		return context, nil
+	}
 	for el := context.MatchingNodes.Front(); el != nil; el = el.Next() {
 		candidate := el.Value.(*CandidateNode)
 		rhs, err := d.GetMatchingNodes(context.SingleReadonlyChildContext(candidate), expressionNode.RHS)
 		if err != nil {
 			return Context{}, err
 		}
-		targets := make(map[*CandidateNode]bool)
-		var presence map[*CandidateNode]bool
-		if rhs.MatchingNodes.Len() > 1 {
-			presence = make(map[*CandidateNode]bool)
-		}
-		var ordered []*CandidateNode
-		plan := make(sortKeyPlan)
-		for child := rhs.MatchingNodes.Front(); child != nil; child = child.Next() {
-			node := child.Value.(*CandidateNode)
-			if node.Kind != MappingNode || len(node.Content) < 4 {
-				continue
-			}
-			if targets[node] {
-				continue
-			}
-			if mayHaveKeyDependencies(node.Content, presence) {
-				targets[node] = true
-				ordered = append(ordered, node)
-			} else {
-				plan.sortPlainKeys(node)
-			}
-		}
-		var documents sortKeyDocuments
-		ancestors := make(map[*CandidateNode]*CandidateNode)
-		var highest func(*CandidateNode) *CandidateNode
-		highest = func(n *CandidateNode) *CandidateNode {
-			if n == nil {
-				return nil
-			}
-			if top, ok := ancestors[n]; ok {
-				return top
-			}
-			top := highest(n.Parent)
-			if top == nil && targets[n] {
-				top = n
-			}
-			ancestors[n] = top
-			return top
-		}
-		if len(ordered) > 1 {
-			for _, node := range ordered {
-				highest(node)
-			}
-		}
-		for _, node := range ordered {
-			if !targets[node] {
-				continue
-			}
-			if root := ancestors[node]; root != nil && targets[root] {
-				sortAnchoredKeys(root, targets, plan, &documents)
-			}
-			// A detached copy can retain a parent that no longer contains it.
-			if targets[node] {
-				sortAnchoredKeys(node, targets, plan, &documents)
-			}
-		}
-		for node, content := range plan {
-			node.Content = content
-		}
+		sortSelectedKeyMaps(rhs.MatchingNodes)
 	}
 	return context, nil
+}
+
+func sortSelectedKeyMaps(nodes *list.List) {
+	targets := make(map[*CandidateNode]bool)
+	var presence map[*CandidateNode]bool
+	if nodes.Len() > 1 {
+		presence = make(map[*CandidateNode]bool)
+	}
+	var ordered []*CandidateNode
+	plan := make(sortKeyPlan)
+	for child := nodes.Front(); child != nil; child = child.Next() {
+		node := child.Value.(*CandidateNode)
+		if node.Kind != MappingNode || len(node.Content) < 4 {
+			continue
+		}
+		if targets[node] {
+			continue
+		}
+		if mayHaveKeyDependencies(node.Content, presence) {
+			targets[node] = true
+			ordered = append(ordered, node)
+		} else {
+			plan.sortPlainKeys(node)
+		}
+	}
+	var documents sortKeyDocuments
+	for _, root := range sortKeySelectionRoots(ordered, targets) {
+		sortAnchoredKeys(root, targets, plan, &documents)
+	}
+	// A detached copy can point to a parent that no longer contains it.
+	for _, node := range ordered {
+		if targets[node] {
+			sortAnchoredKeys(node, targets, plan, &documents)
+		}
+	}
+	for node, content := range plan {
+		node.Content = content
+	}
+}
+
+// Plan siblings together at their lowest common ancestor: sorting one sibling
+// can change which declaration is visible to the next. Walk shared paths once.
+func sortKeySelectionRoots(ordered []*CandidateNode, targets map[*CandidateNode]bool) []*CandidateNode {
+	if len(ordered) < 2 {
+		return ordered
+	}
+	type path struct {
+		child *CandidateNode
+		split bool
+	}
+	paths := make(map[*CandidateNode]path)
+	var roots []*CandidateNode
+	for _, target := range ordered {
+		var child *CandidateNode
+		for node := target; node != nil; node = node.Parent {
+			entry, seen := paths[node]
+			if child != nil {
+				if entry.child == nil {
+					entry.child = child
+				} else if entry.child != child {
+					entry.split = true
+				}
+			}
+			paths[node] = entry
+			if seen {
+				break
+			}
+			if node.Parent == nil {
+				roots = append(roots, node)
+			}
+			child = node
+		}
+	}
+	for i, root := range roots {
+		for !targets[root] && !paths[root].split && paths[root].child != nil {
+			root = paths[root].child
+		}
+		roots[i] = root
+	}
+	return roots
 }
 
 // An entry can move freely when all other entries are anchor-free. Defer the
